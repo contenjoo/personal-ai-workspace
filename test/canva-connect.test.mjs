@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdtempSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import test from 'node:test';
 import {createCanvaConnector, canvaMcpResource} from '../canva-connect.mjs';
@@ -34,7 +35,7 @@ test('공식 Canva 원격 MCP OAuth 주소, 조회 범위, PKCE 교환 및 계�
     posted=Object.fromEntries(opts.body);
     return Response.json(grant);
   });
-  assert.deepEqual(app.status(),{configured:false,managed:false,connected:false});
+  assert.deepEqual(app.status(),{configured:false,managed:false,connected:false,contentAuthorized:false});
   assert.throws(()=>begin(app),/먼저/);
   app.configure(client);
   const url=begin(app);
@@ -111,9 +112,51 @@ test('환경 변수 설정과 사용자가 부여한 조회 권한을 검증한�
   const {app}=fixture(t,()=>Response.json({...grant,scope:'asset:read'}),{env:{
     WORKSPACE_CANVA_CLIENT_ID:client.clientId, WORKSPACE_CANVA_CLIENT_SECRET:client.clientSecret,
   }});
-  assert.deepEqual(app.status(),{configured:true,managed:true,connected:false});
+  assert.deepEqual(app.status(),{configured:true,managed:true,connected:false,contentAuthorized:false});
   assert.throws(()=>app.configure(client),/환경 변수/);
   assert.throws(()=>app.begin({origin:'http://localhost:4817'}),/로컬/);
   await assert.rejects(finish(app,begin(app)),/조회 권한/);
   assert.equal(app.status().connected,false);
+});
+
+test('기존 조회 grant는 추가 동의를 거절하거나 일부 권한만 받아도 계속 작동한다', async t => {
+  const allScopes = 'design:meta:read design:content:read design:content:write';
+  let issued = grant;
+  const {app, create, home} = fixture(t, () => Response.json(issued));
+  app.configure(client);
+  await finish(app, begin(app));
+  // A release before content permissions did not persist scopes on the grant.
+  const old = new DatabaseSync(join(home, 'canva-connector.sqlite'));
+  old.exec("UPDATE canva SET grant_data=json_remove(grant_data,'$.scopes')");
+  old.close();
+  assert.equal(create().status().contentAuthorized, false);
+  const upgrade = () => new URL(app.begin({origin, content:true}).authorizationUrl);
+  const denied = upgrade();
+  assert.equal(denied.searchParams.get('scope'), allScopes);
+  await assert.rejects(app.complete({origin,state:denied.searchParams.get('state'),error:'access_denied'}), /취소/);
+  assert.equal(await app.accessToken(), grant.access_token);
+  issued = {...grant, scope:'design:meta:read design:content:read', access_token:'partial'};
+  await assert.rejects(finish(app, upgrade()), /권한을 모두 승인/);
+  assert.equal(await create().accessToken(), grant.access_token);
+  assert.equal(create().status().contentAuthorized, false);
+  issued = {...grant, scope:allScopes, access_token:'with-content'};
+  assert.equal((await finish(app, upgrade())).contentAuthorized, true);
+  assert.equal(await create().accessToken(), 'with-content');
+});
+
+test('scope를 생략한 OAuth 응답은 요청 범위를 유지하며 갱신에서 권한이 줄면 상태에 반영한다', async t => {
+  let issued = {...grant};
+  delete issued.scope;
+  const {app, create} = fixture(t, () => Response.json(issued));
+  app.configure(client);
+  const upgrade = new URL(app.begin({origin,content:true}).authorizationUrl);
+  await finish(app, upgrade);
+  assert.equal(create().status().contentAuthorized, true);
+  issued = {...issued, access_token:'renewed'};
+  assert.equal(await app.accessToken({forceRefresh:true}), 'renewed');
+  assert.equal(create().status().contentAuthorized, true);
+  issued = {...grant, access_token:'metadata-only'};
+  assert.equal(await app.accessToken({forceRefresh:true}), 'metadata-only');
+  assert.equal(create().status().connected, true);
+  assert.equal(create().status().contentAuthorized, false);
 });

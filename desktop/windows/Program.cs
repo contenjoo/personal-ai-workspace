@@ -20,6 +20,13 @@ internal static class Program
         var profile = Path.GetFullPath(string.IsNullOrWhiteSpace(home)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gyeot")
             : home);
+        if (args.Length == 1 && args[0] == "--resume-entrusted")
+        {
+            using var client = new LocalServer(profile);
+            try { Task.Run(() => client.StartAsync(CancellationToken.None)).GetAwaiter().GetResult(); }
+            catch { Environment.ExitCode = 1; }
+            return;
+        }
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(profile.TrimEnd(Path.DirectorySeparatorChar).ToUpperInvariant())));
         var id = "PersonalAgentWorkspace." + hash;
         var activate = RegisterWindowMessage(id + ".Activate");

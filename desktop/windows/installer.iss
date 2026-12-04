@@ -32,6 +32,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Source: "{#Bootstrap}"; Flags: dontcopy
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PersonalAIWorkspace"; ValueData: """{app}\Workspace.exe"" --resume-entrusted"; Flags: uninsdeletevalue
+
+[UninstallRun]
+Filename: "{app}\runtime\node.exe"; Parameters: """{app}\workspace\desktop-worker.mjs"" stop"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "StopWorkspaceWorker"
+
 [Icons]
 Name: "{userprograms}\{#AppTitle}"; Filename: "{app}\Workspace.exe"
 
@@ -55,6 +61,14 @@ var
   Status: Integer;
 begin
   Result := '';
+  if FileExists(ExpandConstant('{app}\workspace\desktop-worker.mjs')) then begin
+    if not Exec(ExpandConstant('{app}\runtime\node.exe'),
+      '"' + ExpandConstant('{app}\workspace\desktop-worker.mjs') + '" stop', '',
+      SW_HIDE, ewWaitUntilTerminated, Status) or (Status <> 0) then begin
+      Result := '기존 작업실 실행기를 정리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
+      Exit;
+    end;
+  end;
   if HasWebView(HKLM32) or HasWebView(HKCU32) or HasWebView(HKCU64) then
     Exit;
   ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');

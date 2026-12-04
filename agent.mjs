@@ -3,6 +3,7 @@ import { createSkillCatalog } from './skills-catalog.mjs';
 import { codexModels, claudeModels, defaultModel } from './chat-models.mjs';
 import { chatgptProvider, chatgptModels, sendPlanRequest } from './chatgpt-login.mjs';
 import {runCli} from './cli-process.mjs';
+import {geminiProvider,requestGemini} from './gemini-provider.mjs';
 import {measureCall, claudeCounts, codexCounts, responseCounts} from './usage-store.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -90,12 +91,12 @@ async function claudeProvider() {
 }
 
 export function getConnections() {
-  return Promise.all([chatgptProvider(),codexProvider(),claudeProvider()]);
+  return Promise.all([chatgptProvider(),codexProvider(),claudeProvider(),geminiProvider()]);
 }
 export async function getProviders() {
   const providers = await getConnections();
   return Promise.all(providers.map(async p => {
-    if (!p.available) return p;
+    if (!p.available || p.id==='gemini') return p;
     const choices = p.id === 'claude' ? claudeModels : p.id === 'codex' ? await codexModels() : await chatgptModels().catch(()=>[]);
     return {...p, models:[defaultModel, ...choices]};
   }));
@@ -108,6 +109,7 @@ async function askProvider(provider, instructions, payload, schema, options = {}
 async function requestProvider(provider, instructions, payload, schema, { search = false, model = '' }, note) {
   const input = JSON.stringify(payload);
   if (provider === 'chatgpt') return parseResult(await sendPlanRequest({ instructions, input, schema, requestedModel:model, onUsage:usage=>note(responseCounts(usage)) }));
+  if (provider === 'gemini') return requestGemini(instructions,payload,schema,model,usage=>note(responseCounts(usage)));
   if (provider === 'claude') {
     const args = ['-p', ...(model ? ['--model',model] : []), '--output-format', 'json', '--json-schema', JSON.stringify(schema), '--tools', '',
       '--no-session-persistence', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
@@ -120,6 +122,7 @@ async function requestProvider(provider, instructions, payload, schema, { search
     if (reply.is_error) throw new Error('Claude가 작업을 완료하지 못했습니다. 구독 사용량과 요청을 확인해 주세요.');
     return reply.structured_output ?? parseResult(reply.result);
   }
+  if (provider !== 'codex') throw new Error('지원하지 않는 AI 연결입니다.');
   const directory = await mkdtemp(join(tmpdir(), 'personal-assistant-'));
   try {
     const schemaPath = join(directory, 'result-schema.json');
@@ -163,8 +166,9 @@ function parseResult(raw) {
 
 async function checkProvider(provider) {
   if (provider === 'chatgpt') return;
-  if (!['codex', 'claude'].includes(provider)) throw new Error('지원하지 않는 AI 연결입니다.');
-  const connection = await (provider === 'codex' ? codexProvider() : claudeProvider());
+  const check={codex:codexProvider,claude:claudeProvider,gemini:geminiProvider};
+  if (!Object.hasOwn(check,provider)) throw new Error('지원하지 않는 AI 연결입니다.');
+  const connection=await check[provider]();
   if (!connection.available) throw new Error(connection.detail);
 }
 

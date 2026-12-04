@@ -50,6 +50,7 @@ let attachments = [];
 let requestToken = null;
 let running = null;
 let uploading = 0;
+let registeringJob = false;
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -111,7 +112,59 @@ async function api(path, method = "GET", data) {
 }
 
 const usagePanel = window.createUsagePanel?.({api, feedback, el});
+const desktopUpdates=window.createDesktopUpdates?.({api});
 const canvaPanel = window.createCanvaPanel?.({api, feedback, saveDraft, locked:() => status.running || uploading > 0});
+
+const entrusted = window.createEntrustedPanel({
+  api,el,button,feedback,saveDraft,updateControls,memberName:workAgentName,
+  startJob:()=>switchTask(null),
+  async openJob(job) {
+    if(status.running || registeringJob || uploading) throw new Error("현재 입력 작업이 끝난 뒤 대화를 열어 주세요.");
+    const target=job.taskId || job.anchorTaskId;
+    if(!tasks.some(task=>task.id===target)) await loadDeliveredTasks();
+    if(!tasks.some(task=>task.id===target)) throw new Error("대화 결과를 불러오지 못했습니다. 다시 시도해 주세요.");
+    switchTask(target,true);
+  },
+  async onChange(jobs) {
+    if (!status.ready) return;
+    const membership=jobs.map(job=>job.anchorTaskId).sort().join("|");
+    const changed=membership!==knownJobAnchors;
+    knownJobAnchors=membership;
+    if (jobs.some(job=>[job.taskId,job.anchorTaskId].some(id=>id && !tasks.some(t=>t.id===id)))) {
+      await loadDeliveredTasks();
+      renderTasks();
+    } else if (changed) {
+      renderTasks();
+    } else {
+      entrusted.inline(displayedAnchors);
+    }
+  },
+});
+const displayedAnchors=new Set();
+let knownJobAnchors="";
+async function loadDeliveredTasks() {
+  const {tasks:latest}=await api("/api/state");
+  if (!Array.isArray(latest)) throw new Error("대화 결과를 불러오지 못했습니다.");
+  const merged=new Map(tasks.map(task=>[task.id,task]));
+  for(const task of latest) if(!merged.has(task.id)) merged.set(task.id,task);
+  tasks=[...merged.values()].sort(newestHistoryFirst);
+}
+
+const localHistory=window.createLocalHistoryPanel({
+  api,el,button,feedback,toDate,
+  renderMarkdown:text=>workspaceMarkdown.render(text),
+  locked:()=>status.running || registeringJob || uploading>0,
+  async openTask(id,stillSelected) {
+    await loadDeliveredTasks();
+    if (!stillSelected()) return;
+    if (status.running || registeringJob || uploading) throw new Error("현재 입력 작업이 끝난 뒤 대화를 열어 주세요.");
+    if (!tasks.some(task=>task.id===id)) throw new Error("가져온 대화를 찾지 못했습니다. 다시 열어 주세요.");
+    byId("local-history").close();
+    switchTask(id,true);
+  },
+});
+function historyDate(task) {return task.localHistory?.updatedAt || task.createdAt;}
+function newestHistoryFirst(a,b) {return new Date(historyDate(b))-new Date(historyDate(a));}
 
 const skillInstallForm = byId("skill-install-form");
 let skillsReadVersion = 0;
@@ -574,7 +627,8 @@ function saveDraft() {
   if (status.running) return;
   const key = activeId || "new";
   const files = attachments.filter((item) => item.id).map(({ id, name, size, kind }) => ({ id, name, size, kind }));
-  if (requestBox.value || files.length || requestToken) drafts[key] = { text: requestBox.value, files, requestToken };
+  const background=entrusted.snapshot();
+  if (requestBox.value || files.length || requestToken || background) drafts[key] = { text: requestBox.value, files, requestToken, background };
   else delete drafts[key];
   persist();
 }
@@ -583,6 +637,7 @@ function readDraft() {
   requestBox.value = draft?.text || "";
   attachments = (draft?.files || []).map((item) => ({ ...item, localId: item.id }));
   requestToken = draft?.requestToken || null;
+  entrusted.read(draft?.background);
   renderAttachments();
 }
 function formatSize(size) {
@@ -598,17 +653,24 @@ function fileIcon(name) {
 function updateControls() {
   const connected = providers.some((p) => p.available);
   const locked = status.loading || status.auth;
-  const blocked = status.running || uploading > 0;
+  const blocked = status.running || registeringJob || uploading > 0;
   providerSelect.hidden = status.ready && !connected;
   byId("connect-provider").hidden = !status.ready || connected;
   byId("manage-providers").hidden = status.ready && !connected;
   providerSelect.disabled = !status.ready || locked || blocked || !connected;
   byId("chat-models").hidden = !status.ready || !connected;
+  byId("team-mode").textContent = autoTeam ? "자동" : "직접 구성";
+  byId("intro-team-state").textContent = !status.ready ? "AI 연결을 확인하고 있어요." : connected ?
+    "AI 팀 " + modelChoices.length + "명 · " + (autoTeam ? "자동 구성" : "직접 구성") : "첫 작업을 맡기려면 AI 구독을 연결하세요.";
+  const teamAction = byId("intro-team-action");
+  teamAction.hidden = !status.ready;
+  teamAction.textContent = connected ? "팀 보기" : "구독 연결";
   for (const control of byId("chat-models").querySelectorAll("input,select,button")) control.disabled = providerSelect.disabled;
   submitButton.disabled = !status.ready || !providers.some((p) => p.available && p.id === providerSelect.value)
-    || !requestBox.value.trim() || locked || blocked || status.saving || attachments.some((item) => !item.id);
-  requestBox.readOnly = status.running;
-  byId("attach").disabled = status.running;
+    || !requestBox.value.trim() || locked || blocked || entrusted.selecting || status.saving || attachments.some((item) => !item.id);
+  entrusted.lock(blocked || locked);
+  requestBox.readOnly = status.running || registeringJob;
+  byId("attach").disabled = status.running || registeringJob;
   byId("new-chat").disabled = blocked;
   refreshButton.disabled = locked || blocked || status.saving || changingReminders.size > 0;
   refreshButton.textContent = status.loading ? "확인 중…" : "새로고침";
@@ -679,14 +741,14 @@ function renderModelChoices() {
       const choice = choices[Number(select.value)];
       autoTeam = false;
       modelChoices[i+1] = {provider:choice.provider,model:choice.model};
-      renderModelChoices(); saveModels();
+      renderModelChoices(); saveModels(); updateControls();
       comparisons.querySelectorAll("select")[i]?.focus();
     });
     const remove = el("button","×","model-remove");
     remove.type = "button";
     remove.setAttribute("aria-label",role + " 제외");
     remove.addEventListener("click",() => {
-      autoTeam = false; modelChoices.splice(i+1,1); renderModelChoices(); saveModels();
+      autoTeam = false; modelChoices.splice(i+1,1); renderModelChoices(); saveModels(); updateControls();
       (comparisons.querySelectorAll("select")[i] || byId("add-model")).focus();
     });
     row.append(select,remove); comparisons.append(label,row);
@@ -705,7 +767,7 @@ byId("add-model").addEventListener("click",() => {
   if (!next || modelChoices.length >= 3) return;
   autoTeam = false;
   modelChoices.push({provider:next.provider,model:next.model});
-  renderModelChoices(); saveModels();
+  renderModelChoices(); saveModels(); updateControls();
   byId("comparison-models").lastElementChild?.querySelector("select")?.focus();
 });
 function renderProviders() {
@@ -744,6 +806,22 @@ function renderProviders() {
       note.id = "auth-status";
       note.setAttribute("role", "status");
       row.append(controls, note);
+    }
+    if (provider.id==="gemini" && !provider.available) {
+      const controls=el("div",null,"auth-actions");
+      if (provider.installed) {
+        const signIn=button("Google 계정 연결","secondary");
+        signIn.dataset.auth="gemini-start";
+        controls.append(signIn);
+      } else {
+        const guide=el("a","Antigravity CLI 설치 안내");
+        guide.href="https://antigravity.google/docs/getting-started?tab=cli";
+        guide.target="_blank";guide.rel="noopener noreferrer";
+        controls.append(guide);
+      }
+      const note=el("p",null,"feedback");note.id="gemini-auth-status";
+      note.setAttribute("role","status");
+      row.append(controls,note);
     }
     if (provider.loginCommand && !provider.available) row.append(el("code", provider.loginCommand));
     list.append(row);
@@ -848,7 +926,7 @@ function toDate(date) {
   return Number.isFinite(when.getTime()) ? dateFormat.format(when) : "";
 }
 function providerName(provider) {
-  return provider === "native-mcp" ? "연결한 AI 앱" : providers.find((p) => p.id === provider)?.label || provider || "AI";
+  return provider === "native-mcp" ? "연결한 AI 앱" : providers.find((p) => p.id === provider)?.label || (provider==="gemini" ? "Gemini" : provider) || "AI";
 }
 const discoveryMessages = new Map([
   ["installed", "요청에 맞는 스킬을 찾아 설치했습니다."],
@@ -917,8 +995,10 @@ function mp4Artifact(file) {
 }
 
 function taskNode(task) {
+  if (task.localHistory) return localHistory.transcript(task);
   const turn = el("article", null, "turn");
-  turn.append(bubble(task.request, task.inputs));
+  if (task.entrustedJobId && !task.entrustedAnchor) turn.append(el("p","맡긴 일 결과 · "+toDate(task.createdAt),"jobs-meta"));
+  else turn.append(bubble(task.request, task.inputs));
   const work = taskWorkView(task);
   if (work) turn.append(work);
   if (task.responses?.length) {
@@ -934,6 +1014,72 @@ function modelChoiceName(choice) {
   const model = providers.find(p => p.id === choice.provider)?.models?.find(m => m.id === choice.model);
   return [providerName(choice.provider), model?.label || choice.model].filter(Boolean).join(" · ");
 }
+const canvaReviewRequests = new Map();
+let canvaRetryTimer;
+let canvaRetryAt=Infinity;
+function canvaReviewControls(task) {
+  const {state,format,retryAfter}=task.canvaDraft;
+  const delay=retryAfter-Date.now();
+  const staleExport=state==="exporting" && Number.isFinite(delay) && delay<=0;
+  if(state==="exporting" && delay>0 && retryAfter<canvaRetryAt) {
+    clearTimeout(canvaRetryTimer);
+    canvaRetryAt=retryAfter;
+    canvaRetryTimer=setTimeout(renderTasks,delay+100);
+  }
+  const actions=state==="pending" ? [["commit","변경 적용"],["cancel","취소"]]
+    : format && (["export_failed","saved"].includes(state) || staleExport) ? [["export","파일 다시 받기"]] : [];
+  let original;
+  if (["committing","cancelling","unknown"].includes(state)) {
+    original=(task.sources || []).find(source=>{
+      try {
+        const url=new URL(source.url);
+        if (source.url.length>2400 || url.protocol!=="https:" || url.port || url.username || url.password) return false;
+        if (url.hostname==="canva.link") return /^\/[\w-]+\/?$/.test(url.pathname);
+        return ["www.canva.com","canva.com"].includes(url.hostname) && /^\/(?:design|d)\/[\w-]+(?:\/|$)/.test(url.pathname);
+      } catch {return false;}
+    });
+  }
+  if (!actions.length && !original) return;
+  const box=el("div", null, "canva-review-controls");
+  box.setAttribute("role","group");
+  box.setAttribute("aria-label","Canva 변경 확인");
+  if (original) {
+    const link=el("a","Canva 원본 보기","auth-link");
+    link.href=original.url;link.target="_blank";link.rel="noopener noreferrer";box.append(link);
+  }
+  const feedback=el("p", null, "feedback");
+  feedback.setAttribute("role","status");
+  const activity=canvaReviewRequests.get(task.id);
+  if (activity) {
+    feedback.textContent=activity.message;
+    feedback.classList.toggle("error", Boolean(activity.error));
+  }
+  for (const [action,label] of actions) {
+    const control=button(label, action==="cancel" ? "secondary" : "canva-review-confirm");
+    control.disabled=Boolean(activity?.busy);
+    control.addEventListener("click", async()=>{
+      if (canvaReviewRequests.get(task.id)?.busy) return;
+      const message=action==="commit" ? "변경 내용을 적용하고 있어요." : action==="cancel" ? "초안을 취소하고 있어요." : "파일을 받고 있어요.";
+      canvaReviewRequests.set(task.id,{busy:true,message});
+      for(const member of box.querySelectorAll("button")) member.disabled=true;
+      feedback.classList.remove("error");
+      feedback.textContent=message;
+      try {
+        const result=await api("/api/tasks/"+encodeURIComponent(task.id)+"/canva","POST",{action});
+        if (result?.task?.id!==task.id || !result.task.canvaDraft?.state) throw new Error("Canva 작업 상태를 확인하지 못했습니다. 대화를 다시 열어 주세요.");
+        tasks=tasks.map(item=>item.id===task.id ? result.task : item);
+        canvaReviewRequests.delete(task.id);
+      } catch(error) {
+        canvaReviewRequests.set(task.id,{error:true,message:error.message});
+      }
+      renderTasks();
+    });
+    box.append(control);
+  }
+  box.append(feedback);
+  return box;
+}
+
 function responseNode(task, responseIndex) {
   const compare = Number.isInteger(responseIndex);
   const response = el("div",null,compare ? "response model-answer" : "response");
@@ -946,6 +1092,10 @@ function responseNode(task, responseIndex) {
   const title = el("h2");
   title.append(workspaceMarkdown.render(task.title || "작업 결과",true));
   response.append(title, workspaceMarkdown.render(task.body));
+  if (!compare && task.canvaDraft) {
+    const controls=canvaReviewControls(task);
+    if (controls) response.append(controls);
+  }
   for (const file of task.artifacts || []) {
     if (file.kind === "video" && /\.mp4$/i.test(file.name)) {
       response.append(mp4Artifact(file));
@@ -1038,6 +1188,8 @@ function responseNode(task, responseIndex) {
   return response;
 }
 function renderTasks() {
+  clearTimeout(canvaRetryTimer);
+  canvaRetryAt=Infinity;
   const messages = byId("messages");
   messages.replaceChildren();
   const chain = [];
@@ -1049,7 +1201,24 @@ function renderTasks() {
     chain.unshift(current);
     current = byTask.get(current.parentId);
   }
+  // Scheduled runs attach to the same conversation anchor, including when two runs
+  // finish while the window is closed. Preserve ordinary branch navigation.
+  displayedAnchors.clear();
+  const chainIds=new Set(chain.map(task=>task.id));
+  for (const job of entrusted.all()) {
+    if (chainIds.has(job.anchorTaskId) || (job.previousTaskId && chainIds.has(job.previousTaskId))) {
+      displayedAnchors.add(job.anchorTaskId);
+    }
+  }
+  for (const task of chain) if (task.entrustedAnchor) displayedAnchors.add(task.id);
+  const additional=tasks.filter(task=>!chainIds.has(task.id) &&
+    (displayedAnchors.has(task.id) || (task.entrustedJobId && displayedAnchors.has(task.parentId))));
+  if (additional.length) {
+    chain.push(...additional);
+    chain.sort((a,b)=>new Date(a.createdAt)-new Date(b.createdAt));
+  }
   for (const task of chain) messages.append(taskNode(task));
+  entrusted.inline(displayedAnchors);
   surfaceDesk.context(activeId,chain,running);
   const showFailure = interruptedRun && interruptedRun.parent === activeId;
   const inChat = Boolean(chain.length || running || showFailure);
@@ -1063,32 +1232,57 @@ function renderTasks() {
   const recent = byId("recent-tasks");
   recent.replaceChildren();
   const parentIds = new Set(tasks.map(task => task.parentId));
-  for (const task of tasks.filter(item => !parentIds.has(item.id)).slice(0, 6)) {
-    const label = task.title || task.request;
+  const jobsById=new Map(entrusted.all().map(job=>[job.id,job]));
+  const leaves=tasks.filter(item=>{
+    if (parentIds.has(item.id)) return false;
+    const job=jobsById.get(item.entrustedJobId);
+    return !job?.taskId || item.entrustedAnchor || job.taskId===item.id;
+  });
+  for (const task of leaves.slice(0, 6)) {
+    const label = jobsById.get(task.entrustedJobId)?.request || task.title || task.request;
     const row = button(label, "recent-row");
+    let origin=task;
+    const visited=new Set();
+    while(origin && !origin.localHistory && origin.parentId && !visited.has(origin.id)) {
+      visited.add(origin.id);origin=byTask.get(origin.parentId);
+    }
+    if (origin?.localHistory) {
+      const labelNode=el("span",label,"recent-import-title");
+      const source=localHistory.providerLabel(origin.localHistory.provider)+" 기록";
+      row.replaceChildren(labelNode,el("small",source,"recent-import-source"));
+    }
     row.title = label;
     row.dataset.taskId = task.id;
     if (task.id === activeId) row.setAttribute("aria-current", "true");
     recent.append(row);
   }
   if (!recent.childElementCount) recent.append(el("p", "아직 저장된 대화가 없어요.", "recent-empty"));
+  renderHistory();
+  updateReminders();
+  updateControls();
+}
+function renderHistory() {
   const history = byId("task-list");
+  const query = byId("history-query").value.trim().normalize("NFC").toLocaleLowerCase("ko");
+  const matches = query ? tasks.filter(task => [task.title, task.request, task.localHistory && localHistory.providerLabel(task.localHistory.provider)].some(value =>
+    String(value ?? "").normalize("NFC").toLocaleLowerCase("ko").includes(query))) : tasks;
   history.replaceChildren();
-  if (!tasks.length) history.append(el("p", "아직 저장한 대화가 없습니다.", "empty"));
-  for (const task of tasks) {
+  byId("history-count").textContent = query ? "검색 결과 " + matches.length + "개" : "";
+  if (!matches.length) history.append(el("p", query ? "일치하는 대화가 없습니다. 다른 단어로 찾아보세요." : "아직 저장한 대화가 없습니다.", "empty"));
+  for (const task of matches) {
     const row = button(null, "history-row");
     row.dataset.taskId = task.id;
     if (task.id === activeId) row.setAttribute("aria-current", "true");
     const info = el("div");
-    info.append(el("strong", task.title || task.request), el("small", toDate(task.createdAt)));
+    const metadata=[task.localHistory && localHistory.providerLabel(task.localHistory.provider)+" 기록",toDate(historyDate(task))].filter(Boolean);
+    info.append(el("strong", task.title || task.request), el("small", metadata.join(" · ")));
     row.append(info, el("span", "›", "history-chevron"));
+    row.disabled = status.running || uploading > 0;
     history.append(row);
   }
-  updateReminders();
-  updateControls();
 }
 function switchTask(id, fromLink = false) {
-  if (status.running || uploading) return;
+  if (status.running || registeringJob || uploading) return;
   saveDraft();
   activeId = id;
   setTaskAddress(id);
@@ -1229,7 +1423,7 @@ async function refresh() {
     byId("native-config-value").textContent = hasConfig ? JSON.stringify(config, null, 2) : "";
     byId("copy-native").hidden = !navigator.clipboard?.writeText;
     feedback("native-status");
-    tasks = [...(state.tasks || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    tasks = [...(state.tasks || [])].sort(newestHistoryFirst);
     reminders = new Map((state.reminders || []).filter((item) => !item.dismissed).map((item) => [item.taskId, item]));
     savedPreferences = state.preferences || "";
     if (!keepEdits) preferencesBox.value = savedPreferences;
@@ -1366,10 +1560,14 @@ async function restoreWork() {
 let resolvingSurface = false;
 taskForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (status.running || submitButton.disabled || resolvingSurface) return;
+  if (status.running || registeringJob || submitButton.disabled || resolvingSurface) return;
   const request = requestBox.value.trim();
+  if (entrusted.offer(request)) return;
   const parent = activeId;
   let ref = null;
+  if (entrusted.enabled && surfaceDesk.attachment()) {
+    feedback("task-status","브라우저나 Mac 창 연결을 종료한 뒤 백그라운드로 맡겨 주세요. 자료 파일은 함께 맡길 수 있습니다.",true);return;
+  }
   if (surfaceDesk.attachment()) {
     resolvingSurface = true;
     try { ref = await surfaceDesk.verifiedAttachment(); }
@@ -1379,12 +1577,41 @@ taskForm.addEventListener("submit", async (event) => {
   }
   const data = { provider:providerSelect.value, model:primaryModel.value, request, attachmentIds:attachments.map(f => f.id) };
   if (modelChoices.length > 1) data.models = modelChoices.map(({provider,model}) => ({provider,model}));
-  if (parent) data.previousTaskId = parent;
+  if (parent) {
+    const parentJob=entrusted.all().find(job=>job.anchorTaskId===parent);
+    data.previousTaskId=parentJob?.taskId || parent;
+  }
   if (ref) data.surface = ref;
+  if (entrusted.enabled) {
+    try {Object.assign(data,entrusted.payload());}
+    catch(error){feedback("task-status",error.message,true);return;}
+  }
   const signature = JSON.stringify(data);
   if (requestToken?.signature !== signature) requestToken = { signature, id: crypto.randomUUID() };
   data.clientRequestId = requestToken.id;
   saveDraft();
+  if (entrusted.enabled) {
+    registeringJob=true;
+    updateControls();
+    feedback("task-status","업무를 이 기기에 저장하고 있어요.");
+    try {
+      const {job,task}=await api("/api/entrusted","POST",data);
+      if (!task?.id || job?.anchorTaskId!==task.id) throw new Error("저장한 업무의 대화를 확인하지 못했습니다. 같은 요청으로 다시 시도하세요.");
+      entrusted.accept(job);
+      tasks=[task,...tasks.filter(item=>item.id!==task.id)];
+      delete drafts[parent || "new"];
+      activeId=task.id;
+      setTaskAddress(activeId);
+      readDraft();
+      persist();
+      renderTasks();
+      feedback("task-status","맡긴 일을 저장했습니다.");
+      void entrusted.load();
+    } catch(error) {
+      feedback("task-status",error.message,true);
+    } finally {registeringJob=false;updateControls();}
+    return;
+  }
   const snapshot = {id:data.clientRequestId,parent,request,inputs:attachments.map(({id,name})=>({id,name})),
     members:(data.models || [{provider:data.provider,model:data.model}]).map(member=>({...member,status:"waiting"}))};
   rememberRun(snapshot);
@@ -1433,6 +1660,14 @@ menuToggle.addEventListener("click", () => {
   menuToggle.setAttribute("aria-expanded", "true");
   byId("menu-close").focus();
 });
+byId("intro-team-action").addEventListener("click", () => {
+  if (byId("chat-models").hidden) return openDialog("connections");
+  if (narrowScreen.matches && !mobileNav.open) menuToggle.click();
+  const team = byId("chat-models");
+  team.open = true;
+  team.querySelector("summary").focus();
+  team.scrollIntoView({block:"nearest"});
+});
 function closeMobileMenu() {
   mobileNav.close();
   menuToggle.setAttribute("aria-expanded", "false");
@@ -1451,7 +1686,14 @@ function openDialog(id, returnService = null) {
     closeMobileMenu();
     menuToggle.focus({preventScroll:true});
   }
+  if (id==="local-history" && byId("history").open) byId("history").close();
   dialog.showModal();
+  if (id==="local-history") localHistory.open();
+  if (id === "history") {
+    byId("history-query").value = "";
+    renderHistory();
+    byId("history-query").focus({preventScroll:true});
+  }
   if (id === "connectors") {
     clearLoginWait();
     setupService = null;
@@ -1462,6 +1704,7 @@ function openDialog(id, returnService = null) {
     if (canvaPanel) void canvaPanel.open();
     else feedback("canva-status", "작업실을 다시 연 뒤 연결 상태를 확인하세요.", true);
   }
+  if (id === "entrusted") entrusted.open();
   if (id === "usage") {
     if (usagePanel) void usagePanel.refresh();
     else feedback("usage-feedback", "작업실을 다시 연 뒤 사용량을 확인하세요.", true);
@@ -1480,7 +1723,10 @@ for (const dialog of document.querySelectorAll("dialog")) {
     }
   });
 }
-const panelIds = ["history", "connections", "connectors", "skills", "settings", "usage"];
+byId("local-history").addEventListener("close",()=>{
+  if (!byId("local-history").open && location.hash==="#local-history") setTaskAddress(activeId);
+});
+const panelIds = ["entrusted", "history", "local-history", "connections", "connectors", "skills", "settings", "usage"];
 function openHash(event) {
   const name = location.hash.slice(1);
   const hasPanel = panelIds.includes(name);
@@ -1503,6 +1749,15 @@ for (const list of [byId("history"), byId("recent-tasks")]) {
   });
 }
 byId("new-chat").addEventListener("click", () => switchTask(null));
+byId("history-query").addEventListener("input", renderHistory);
+byId("history-shortcut").textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+document.addEventListener("keydown", event => {
+  if ((!event.metaKey && !event.ctrlKey) || event.key.toLowerCase() !== "k" ||
+      event.altKey || event.shiftKey || event.isComposing || document.querySelector("dialog[open]:not(#mobile-nav):not(#history)")) return;
+  event.preventDefault();
+  openDialog("history");
+  byId("history-query").focus({preventScroll:true});
+});
 window.addEventListener("hashchange", openHash);
 requestBox.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
@@ -1536,8 +1791,15 @@ byId("provider-list").addEventListener("click", async (event) => {
   status.auth = true;
   updateControls();
   const action = button.dataset.auth;
-  feedback("auth-status", action === "start" ? "로그인 화면을 여는 중입니다." : "연결 해제 중…");
+  const note=action==="gemini-start" ? "gemini-auth-status" : "auth-status";
+  feedback(note, action==="disconnect" ? "연결 해제 중…" : "로그인 화면을 여는 중입니다.");
   try {
+    if (action==="gemini-start") {
+      const result=await api("/api/auth/gemini/start","POST",{});
+      if (result?.opened!==true) throw new Error("Gemini 로그인 화면을 열지 못했습니다. 연결 상태를 새로고침해 주세요.");
+      feedback(note,"열린 터미널 또는 브라우저에서 Google 계정으로 로그인한 뒤 이 창에서 새로고침을 눌러 주세요.");
+      return;
+    }
     const result = await api("/api/auth/chatgpt/" + action, "POST", {});
     if (action === "start") {
       const target = new URL(result.url);
@@ -1549,7 +1811,7 @@ byId("provider-list").addEventListener("click", async (event) => {
     const warning = result?.warning;
     feedback(byId("auth-status") ? "auth-status" : "connection-status", result?.message || warning || "연결을 해제했습니다.", result?.revoked === false || Boolean(warning));
   } catch (error) {
-    feedback(byId("auth-status") ? "auth-status" : "connection-status", error.message, true);
+    feedback(byId(note) ? note : "connection-status", error.message, true);
   } finally {
     status.auth = false;
     updateControls();
@@ -1567,7 +1829,8 @@ byId("copy-native").addEventListener("click", async () => {
 
 for (const item of document.querySelectorAll("[data-example]")) {
   item.addEventListener("click", () => {
-    requestBox.value = examples[item.dataset.example];
+    const sample = examples[item.dataset.example];
+    requestBox.value = requestBox.value.trim() ? requestBox.value.trimEnd() + "\n" + sample : sample;
     saveDraft();
     updateControls();
     requestBox.focus();
@@ -1588,4 +1851,5 @@ primaryModel.addEventListener("change", () => {
 refreshButton.addEventListener("click", refresh);
 readDraft();
 openHash();
-void refresh().then(restoreWork);
+desktopUpdates?.start();
+void refresh().then(()=>{void entrusted.load();return restoreWork();});

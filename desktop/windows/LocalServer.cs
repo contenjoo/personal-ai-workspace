@@ -14,78 +14,51 @@ internal sealed class LocalServer(string profile) : IDisposable
         Timeout = TimeSpan.FromSeconds(2),
         MaxResponseContentBufferSize = 8192
     };
-    private Process? child;
     public Uri? Origin { get; private set; }
     private static Uri Loopback(int port) => new($"http://127.0.0.1:{port}/");
 
     public async Task StartAsync(CancellationToken token)
     {
-        int port = int.TryParse(Environment.GetEnvironmentVariable("GYEOT_PORT"), out var value)
-            && value is >= 0 and <= 65535 ? value : 4817;
-        var candidate = await LaunchAsync(port, token);
-        if (candidate != null) { Origin = candidate; return; }
-
-        // Only the same user's backend at the same product version may be adopted.
-        if (port != 0 && await MatchesAsync(Loopback(port), token))
-        {
-            Origin = Loopback(port);
-            return;
-        }
-        Origin = await LaunchAsync(0, token) ?? throw new IOException("사용할 로컬 포트를 열 수 없습니다.");
-    }
-
-    private async Task<Uri?> LaunchAsync(int port, CancellationToken token)
-    {
         var runtime = Path.Combine(AppContext.BaseDirectory, "runtime");
-        var node = Path.Combine(runtime, "node.exe");
-        var server = Path.Combine(workspace, "server.mjs");
-        if (!File.Exists(node) || !File.Exists(server))
-            throw new FileNotFoundException("설치 파일에서 작업실을 다시 설치해 주세요.");
-
-        var info = new ProcessStartInfo(node)
+        var entry = Path.Combine(workspace, "desktop-worker.mjs");
+        var info = new ProcessStartInfo(Path.Combine(runtime, "node.exe"))
         {
             WorkingDirectory = workspace, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
-        info.ArgumentList.Add(server);
+        info.ArgumentList.Add(entry);
+        info.ArgumentList.Add("ensure");
         info.Environment["GYEOT_HOME"] = profile;
-        info.Environment["GYEOT_PORT"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         info.Environment["WORKSPACE_DESKTOP"] = "1";
-        info.Environment["WORKSPACE_DESKTOP_LAUNCH"] = "1";
-        info.Environment["WORKSPACE_DESKTOP_PARENT_PID"] = Environment.ProcessId.ToString();
         info.Environment["PATH"] = runtime + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
-        foreach (var key in new[] { "NODE_OPTIONS", "NODE_PATH", "NODE_INSPECT_RESUME_ON_START" })
+        foreach (var key in new[] { "NODE_OPTIONS", "NODE_PATH", "NODE_INSPECT_RESUME_ON_START", "WORKSPACE_DESKTOP_PARENT_PID" })
             info.Environment.Remove(key);
 
-        child = Process.Start(info) ?? throw new IOException("작업실 서버를 실행할 수 없습니다.");
-        var proc = child;
-        _ = proc.StandardError.BaseStream.CopyToAsync(Stream.Null);
-        using var startupTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        startupTimeout.CancelAfter(TimeSpan.FromSeconds(35));
-        while (await proc.StandardOutput.ReadLineAsync(startupTimeout.Token) is { } line)
+        // This short-lived command locates or starts a separate per-user worker.
+        // Closing the WebView only disposes the client and never signals the worker.
+        using var helper = Process.Start(info) ?? throw new IOException("작업실 실행기를 열 수 없습니다.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        try
         {
+            var line = await helper.StandardOutput.ReadLineAsync(timeout.Token);
+            await helper.WaitForExitAsync(timeout.Token);
             const string prefix = "WORKSPACE_READY ";
-            if (!line.StartsWith(prefix, StringComparison.Ordinal) ||
-                !int.TryParse(line.AsSpan(prefix.Length), out var actual) ||
-                actual is < 1 or > 65535 || (port != 0 && actual != port))
-                continue;
-            _ = proc.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
-            return Loopback(actual);
+            if (helper.ExitCode != 0 || line == null || !line.StartsWith(prefix, StringComparison.Ordinal) ||
+                !int.TryParse(line.AsSpan(prefix.Length), out var port) || port is < 1 or > 65535 ||
+                !await MatchesAsync(Loopback(port), timeout.Token))
+                throw new IOException("이 계정의 백그라운드 실행기를 확인할 수 없습니다.");
+            Origin = Loopback(port);
         }
-        await proc.WaitForExitAsync(startupTimeout.Token);
-        var busy = proc.ExitCode == 98;
-        child = null;
-        proc.Dispose();
-        if (busy) return null;
-        throw new IOException("로컬 서버를 시작하지 못했습니다. 작업실을 다시 열어 주세요.");
+        finally
+        {
+            if (!helper.HasExited) helper.Kill();
+        }
     }
 
-    public Task<bool> IsAliveAsync(CancellationToken token)
-    {
-        if (child != null) return Task.FromResult(!child.HasExited);
-        return Origin == null ? Task.FromResult(false) : MatchesAsync(Origin, token);
-    }
+    public Task<bool> IsAliveAsync(CancellationToken token) =>
+        Origin == null ? Task.FromResult(false) : MatchesAsync(Origin, token);
 
     private async Task<bool> MatchesAsync(Uri candidate, CancellationToken token)
     {
@@ -110,22 +83,5 @@ internal sealed class LocalServer(string profile) : IDisposable
             JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { return false; }
     }
 
-    public void Dispose()
-    {
-        if (child != null)
-        {
-            try
-            {
-                if (!child.HasExited)
-                {
-                    child.StandardInput.Close();
-                    if (!child.WaitForExit(1500)) child.Kill(entireProcessTree: true);
-                }
-            }
-            catch (InvalidOperationException) { /* The child may have already exited. */ }
-            catch (IOException) { if (!child.HasExited) child.Kill(entireProcessTree: true); }
-            finally { child.Dispose(); child = null; }
-        }
-        http.Dispose();
-    }
+    public void Dispose() => http.Dispose();
 }

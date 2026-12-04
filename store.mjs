@@ -15,7 +15,11 @@ export function openStore() {
   try {
     conn.exec(`PRAGMA busy_timeout=3500;
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS canva_drafts (task_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS work_receipts (request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, task_id TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS local_history_imports (source_id TEXT PRIMARY KEY, task_id TEXT NOT NULL UNIQUE);
+      CREATE TABLE IF NOT EXISTS local_history_messages (task_id TEXT NOT NULL, position INTEGER NOT NULL,
+        role TEXT NOT NULL, text TEXT NOT NULL, at TEXT, PRIMARY KEY(task_id, position)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS reminders (task_id TEXT PRIMARY KEY, due_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS preferences (id INTEGER PRIMARY KEY, text TEXT NOT NULL);`);
   } catch (error) { conn.close(); throw error; }
@@ -51,15 +55,23 @@ export function normalizeEvent(value) {
   }
   return { title, date, start, end, location };
 }
-export function addTask(input, receipt) {
+export function addTask(input, receipt, localHistory) {
   const record = {
     id: randomUUID(), createdAt: new Date().toISOString(), provider: stringField(input.provider, 60, 'AI'),
     request: stringField(input.request, 8000, '요청'), title: stringField(input.title, 240, '제목'),
     body: stringField(input.body, 48000, '본문'), event: normalizeEvent(input.event),
   };
+  if (localHistory) {
+    record.localHistory = localHistory;
+    record.createdAt = localHistory.updatedAt;
+  }
   if (receipt) {
+    if (input.entrustedJobId) record.entrustedJobId=input.entrustedJobId;
+    if (input.entrustedAnchor) record.entrustedAnchor=true;
+    if (input.easyCutNotice) record.easyCutNotice=input.easyCutNotice;
     record.inputs = input.inputs;
     record.artifacts = input.artifacts;
+    if (input.canvaDraft) record.canvaDraft = {state:'pending', format:input.canvaDraft.format || null};
     if (input.model) record.model = input.model;
     if (input.team?.length) record.team = input.team;
     if (input.activity?.length) record.activity = input.activity;
@@ -74,12 +86,14 @@ export function addTask(input, receipt) {
     if (input.parentId) record.parentId = input.parentId;
   }
   const db = openStore();
-  db.exec('BEGIN IMMEDIATE');
+  const ownTransaction=!db.isTransaction;
+  if (ownTransaction) db.exec('BEGIN IMMEDIATE');
   try {
     db.prepare('INSERT INTO tasks VALUES (?, ?, ?)').run(record.id, record.createdAt, JSON.stringify(record));
+    if (record.canvaDraft) db.prepare('INSERT INTO canva_drafts VALUES (?, ?)').run(record.id, JSON.stringify(input.canvaDraft));
     if (receipt) db.prepare('INSERT INTO work_receipts VALUES (?, ?, ?)').run(receipt.id, receipt.fingerprint, record.id);
-    db.exec('COMMIT');
-  } catch (error) { db.exec('ROLLBACK'); throw error; }
+    if (ownTransaction) db.exec('COMMIT');
+  } catch (error) { if (ownTransaction) db.exec('ROLLBACK'); throw error; }
   return record;
 }
 export function findCompletedWork(id) {

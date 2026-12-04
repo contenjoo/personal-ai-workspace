@@ -31,7 +31,7 @@ NODE_HASHES = {
 
 # Copy application modules reachable from the server and the independently started MCPs.
 # A new file, a user's installed skill, or a private local configuration is never globbed in.
-ENTRYPOINTS = ["server.mjs", "mcp.mjs", "google-mcp-server.mjs", "browser-mcp-server.mjs",
+ENTRYPOINTS = ["desktop-worker.mjs", "server.mjs", "mcp.mjs", "google-mcp-server.mjs", "browser-mcp-server.mjs",
                "mac-mcp.mjs", "video-render.mjs"]
 MODULE_REFERENCE = re.compile(r"""(?:from\s*|import\s*(?:\(\s*)?|new URL\(\s*)['"]\./([A-Za-z0-9_-]+\.mjs)['"]""")
 PUBLIC_ASSET = re.compile(r"""\[\s*['"]/[^'"]*['"]\s*,\s*\[\s*['"]([A-Za-z0-9_.-]+\.(?:html|css|js))['"]\s*,\s*['"]text/""")

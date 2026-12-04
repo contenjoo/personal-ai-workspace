@@ -7,7 +7,6 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tempfile
@@ -70,18 +69,16 @@ def check_ui(installed, scratch, version):
         close_window(process.pid)
         if process.wait(timeout=25) != 0:
             raise RuntimeError("The installed application did not exit cleanly")
-        port = urlparse(origin).port
-        for _ in range(50):
-            with socket.socket() as probe:
-                if probe.connect_ex(("127.0.0.1", port)) != 0:
-                    break
-            time.sleep(0.2)
-        else:
-            raise RuntimeError("The local backend remained running after the window closed")
+        assert json.loads(get(origin, "/api/desktop/identity"))["instance"] == health["instance"]
+        subprocess.run([str(installed / "Workspace.exe"), "--resume-entrusted"], env=env, check=True, timeout=65)
+        assert json.loads(get(origin, "/api/desktop/identity"))["instance"] == health["instance"]
+        print("Window closure kept the background worker alive; a login invocation reused it.", flush=True)
     finally:
         if process.poll() is None:
             process.kill()
             process.wait(timeout=10)
+        subprocess.run([str(installed / "runtime/node.exe"), str(installed / "workspace/desktop-worker.mjs"), "stop"],
+                       env=env, check=True, timeout=60)
 
 
 def verify(setup, version):

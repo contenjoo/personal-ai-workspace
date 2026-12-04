@@ -136,9 +136,9 @@ export function verifiedResearch(result, trace) {
   return { summary: result.summary.slice(0, 12000), sources };
 }
 
-export async function createWorkPlan({ request, preferences = '', today, inputs = [], previous = [], onStage, google, jooShow, canva, easyCutState, surfaceTask, members=[], askMember, skillCatalog, searchPublicSkills, installSkill }, ask, normalizePlan, research) {
+export async function createWorkPlan({ request, preferences = '', today, inputs = [], previous = [], onStage, google, jooShow, canva, easyCutState, surfaceTask, recovery, members=[], askMember, skillCatalog, searchPublicSkills, installSkill }, ask, normalizePlan, research) {
   const designs=await prepareCanvaWork({canva,request,previous,onStage},ask);
-  if (designs?.limitation) return designs.direct;
+  if (designs?.limitation || designs?.operation) return designs.direct;
   const guide = await prepareJooShowWork({request,previous,jooShow,onStage},ask);
   const connection = await prepareGoogleWork({google,request,today,previous,onStage}, ask);
   if (members.length<2 && !surfaceTask && !guide) {
@@ -166,7 +166,7 @@ export async function createWorkPlan({ request, preferences = '', today, inputs 
   let teamwork;
   if (members.length>1) {
     const teamContext = /영상|동영상|쇼츠|애니메이션|mp4|video|animation|tsx/i.test(request) ? {...context,videoTsxRules} : context;
-    teamwork = await runAgentTeam({members,request,context:teamContext,onStage,surfaceTask},ask,askMember);
+    teamwork = await runAgentTeam({members,request,context:teamContext,onStage,surfaceTask,recovery},ask,askMember);
     context.teamWork = teamwork.contributions;
     context.teamIssues = teamwork.issues;
   }

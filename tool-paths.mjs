@@ -1,5 +1,6 @@
 import {accessSync,constants,statSync} from 'node:fs';
 import {delimiter,isAbsolute,join,win32} from 'node:path';
+import {homedir} from 'node:os';
 
 function regularFile(path) {
   try {return statSync(path).isFile();} catch {return false;}
@@ -23,14 +24,16 @@ export function windowsProvider(binary, env=process.env, exists=regularFile) {
     codex: ['@openai','codex','bin','codex.js'],
     claude: ['@anthropic-ai','claude-code','bin','claude.exe'],
   };
-  if (!Object.hasOwn(entries,binary)) throw Error('Unknown AI CLI');
+  if (binary!=='agy' && !Object.hasOwn(entries,binary)) throw Error('Unknown AI CLI');
   const dirs = windowsPath(env);
+  if (binary==='agy' && env.LOCALAPPDATA) dirs.unshift(win32.join(env.LOCALAPPDATA,'agy','bin'));
   if (env.USERPROFILE) dirs.push(win32.join(env.USERPROFILE,'.local','bin'));
   if (env.LOCALAPPDATA) dirs.push(win32.join(env.LOCALAPPDATA,'Programs','OpenAI','Codex','bin'));
   if (env.APPDATA) dirs.push(win32.join(env.APPDATA,'npm'));
   for (const dir of new Set(dirs)) {
     const native = win32.join(dir,binary+'.exe');
     if (exists(native)) return {command:native,args:[]};
+    if (binary==='agy') continue; // Antigravity is a native executable, never an npm shim.
     const module = win32.join(dir,'node_modules',...entries[binary]);
     if (exists(module)) return binary==='codex' ? {command:process.execPath,args:[module]} : {command:module,args:[]};
     if (binary==='claude') {
@@ -39,6 +42,16 @@ export function windowsProvider(binary, env=process.env, exists=regularFile) {
     }
   }
   throw Object.assign(new Error(binary+' CLI를 찾을 수 없습니다.'), {code:'ENOENT'});
+}
+
+export function antigravityExecutable() {
+  if (process.platform==='win32') return windowsProvider('agy').command;
+  const installed=join(homedir(),'.local','bin','agy');
+  for (const file of [installed,pathExecutable('agy')]) {
+    if (!file || !regularFile(file)) continue;
+    try {accessSync(file,constants.X_OK);return file;} catch { /* Try the PATH installation. */ }
+  }
+  throw Object.assign(new Error('Antigravity CLI를 찾을 수 없습니다.'),{code:'ENOENT'});
 }
 
 export function windowsPython(env=process.env, exists=regularFile) {

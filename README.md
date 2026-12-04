@@ -16,6 +16,24 @@ Mac용은 로컬 서명본으로 Apple 공증을 받지 않았다. Windows 설�
 
 **처음 실행하면** 왼쪽 **사용할 AI → 연결 관리**에서 본인의 AI 구독을 연결한다. 다른 컴퓨터에 설치하면 그 컴퓨터에서 계정에 로그인한다. Node.js와 npm은 앱에 들어 있다. 파일 형식별 변환 도구는 **설정 → 문서·영상 도구**에서 확인한다. Windows에서 앱 화면을 여는 데는 Microsoft Edge WebView2 Runtime이 필요하다.
 
+### 설치판 업데이트
+
+앱은 시작할 때와 사용 중 한 시간마다 [작업실 GitHub Releases](https://github.com/contenjoo/personal-ai-workspace/releases)의 최신 정식 버전을 확인한다. 더 높은 버전이 공개되면 작업실에 새 버전 안내와 현재 기기에 맞는 설치 파일 링크가 나타난다. 설정에서 직접 업데이트를 확인할 수 있다. 닫기 버튼을 누르면 해당 버전의 안내만 숨겨진다. 업데이트 안내를 처음 도입한 버전은 0.13.2다. 이전 설치판 사용자는 이 기능이 포함된 버전을 한 번 직접 설치해야 한다.
+
+## Codex·Claude Code·Gemini CLI 대화 가져오기
+
+왼쪽 메뉴의 **로컬 기록 가져오기**에서 원본 도구를 고른다. 제목이나 프로젝트를 검색하고 **가져오기**를 누르면 그 시점의 대화가 작업실에 저장된다. 같은 대화를 다시 선택하면 기존 사본이 열린다. 원본 파일은 그대로 두며, 가져오는 동안 모델을 호출하지 않는다.
+
+작업실 대화에는 사용자 메시지와 AI 답변이 표시된다. 도구 실행 로그와 내부 추론은 제외한다. 이어서 질문하면 선택한 AI가 최근 메시지를 참고한다. 파일과 기존 터미널 세션의 실행 상태는 포함되지 않는다. 대화 한 건의 가져오기 한도는 원본 1 GiB, JSON 한 줄 64 MiB, 대화 본문 8 MiB, 메시지 12,000개다. 한도를 넘으면 해당 대화 전체를 가져오지 않고 이유를 표시한다. 기본 위치는 Codex의 `~/.codex/sessions` 및 `archived_sessions`, Claude Code의 `~/.claude/projects`, Gemini CLI의 `~/.gemini/tmp` 안에 있는 프로젝트별 `chats` 폴더다. 실행기에서 설정한 `CODEX_HOME` 또는 `CLAUDE_CONFIG_DIR`도 사용할 수 있다.
+
+## 맡긴 일
+
+채팅 입력창에서 **맡긴 일**을 선택해 지금 한 번, 지정 시각 한 번, 매일·평일·매주 중 하나로 등록한다. 사용할 AI와 원래 대화가 등록 내용에 함께 저장된다. 왼쪽 **맡긴 일**에서 다음 실행, 현재 단계, 마지막 결과를 열 수 있다. 반복 업무는 일시정지·재개하거나 지금 한 번 실행할 수 있다.
+
+예를 들어 “평일 아침 8시, 회의 자료 폴더에 새 파일이 있으면 회의 준비 문서를 만들어 줘”라고 입력한 뒤 폴더와 시간을 확인한다. 폴더 선택기는 이 기기의 실제 폴더를 지정한다. 숨김 파일과 하위 폴더는 제외하며, 지원하는 문서·텍스트·일부 코드·미디어 파일의 추가 및 수정을 확인한다. 기존 파일을 포함할지 선택할 수 있고 한 번에 처리할 첨부는 최대 8개다. 변화가 없는 회차에는 모델을 호출하지 않는다.
+
+Mac·Windows 설치판의 작업 실행기는 대화창과 별도로 동작한다. 컴퓨터가 켜지고 사용자가 다시 로그인하면 저장된 업무와 마지막으로 확정된 결과를 읽는다. 잠자는 동안 놓친 반복 실행은 최신 자료로 한 번 보충한다. 결과는 원래 대화에 붙으며, 이미 전달된 회차는 다시 만들지 않는다. 연결 상태를 알 수 없는 외부 변경은 확인 상태로 남긴다. 현재 열어 둔 브라우저나 Mac 창의 조작은 일반 대화에서 이용한다.
+
 ## 소스로 실행
 
 Node.js 22.20.0 이상과 npm이 필요하다. 저장소를 복제하거나 소스 ZIP을 풀고, `package.json`이 있는 폴더에서 다음 명령을 실행한다.
@@ -37,6 +55,7 @@ macOS에서 설치판을 직접 빌드하려면 Xcode Command Line Tools와 Pyth
 |---|---|
 | ChatGPT · Codex | 공식 Codex CLI에서 `codex login`으로 ChatGPT에 로그인한 뒤 앱을 연다. |
 | Claude · Claude Code | 공식 Claude Code CLI에서 본인 Claude 구독으로 로그인한다. 앱에서 새로고침한 뒤 연결된 Claude를 선택한다. |
+| Gemini · Google Antigravity | 공식 Antigravity CLI `agy`를 설치한다. 기존 계정이 있으면 연결 상태를 새로고침하고, 처음 쓰는 기기는 **Google 계정 연결**을 눌러 공식 로그인을 마친다. 연결된 Gemini 모델을 조율자나 팀원으로 선택할 수 있다. [Google 공식 설치](https://antigravity.google/docs/getting-started?tab=cli) |
 | ChatGPT 직접 연결 | 왼쪽 메뉴의 구독 연결 화면에서 ChatGPT 로그인 후 앱에 필요한 플랜 권한을 승인한다. 지원 모델과 사용 한도는 해당 계정에 따라 달라진다. |
 | Claude Desktop · Google Antigravity | 연결 관리에 표시된 MCP 구성을 사용하는 앱에 추가하면 저장된 선호를 읽고 일정·초안을 이 작업실에 남길 수 있다. |
 
@@ -46,7 +65,7 @@ macOS에서 설치판을 직접 빌드하려면 Xcode Command Line Tools와 Pyth
 
 ## AI 사용량
 
-왼쪽 **AI 사용량**에서 연결한 구독의 사용률, 초기화 시각과 마지막 확인 시각을 본다. **새로고침**은 Codex의 `account/rateLimits/read`와 지원되는 Claude Code의 로컬 `/usage` 명령을 사용한다. 모델에 질문하지 않고 공급자가 반환한 구간을 표시한다. 직접 로그인한 ChatGPT 연결은 해당 계정의 공식 설정 링크를 제공한다.
+왼쪽 **AI 사용량**에서 연결한 구독의 사용률, 초기화 시각과 마지막 확인 시각을 본다. **새로고침**은 Codex의 `account/rateLimits/read`와 Claude Code의 로컬 `/usage`, Antigravity CLI의 `agy usage --json`을 사용한다. 모델에 질문하지 않고 공급자가 반환한 구간을 표시한다. 직접 로그인한 ChatGPT 연결은 해당 계정의 공식 설정 링크를 제공한다.
 
 같은 화면의 **작업실 사용량**에는 계측을 시작한 뒤의 모델 호출 수와 공급자가 보고한 입력·출력 토큰을 누적한다. 팀원과 후속 작업의 호출도 사용한 연결에 집계한다. 일부 응답에서 토큰이 빠지면 실제로 측정된 호출 수를 표시한다. 입력 토큰에는 캐시에 쓰거나 캐시에서 읽은 입력이 포함된다.
 
@@ -108,17 +127,17 @@ macOS에서 설치판을 직접 빌드하려면 Xcode Command Line Tools와 Pyth
 | Google Calendar | `google_calendar_list_events` | “다음 주 내 일정 알려줘.” 기본 캘린더에서 요청 기간의 일정 이름, 시간, 원본 링크를 반환한다. |
 | 작업실 브라우저 | `browser_observe`, `browser_act` | 선택한 전용 웹 세션에서 페이지 읽기, 이동, 검색, 스크롤. |
 | Mac 조작 | `mac_window_observe`, `mac_window_frame`, `mac_window_action` | 선택한 Mac 창 관찰, 캡처와 컨트롤 조작. |
-| Canva | 계정에 제공되는 디자인 검색·조회 MCP 도구 | 최근 디자인이나 제목 검색, 디자인 정보와 원본 링크 확인. |
+| Canva | 연결된 계정에 제공되는 Canva MCP 도구 | 기존 디자인을 검색하고 문구 변경 초안을 확인한다. 적용 후 PDF·이미지 등을 채팅에서 열거나 내려받는다. |
 | JooShow | `search_guides`, `get_guide`, `get_jooshow_info` | 공개 가이드 검색, 단계 확인, 사용법 조회. |
 | EasyCut | 설치된 EasyCut의 `get_project_state` | 현재 프로젝트 상태를 확인한다. MP4 열기는 로컬 앱의 미디어 열기 기능으로 수행한다. |
 
 ### Canva 연결하기
 
-왼쪽 **커넥트 → Canva**에서 연결한다. Claude Code에 Canva가 이미 연결돼 있으면 **Claude의 Canva 연결 사용**을 선택한다. Claude Code의 공식 제어 채널이 계정의 Canva MCP 도구를 호출하고, GPT와 Claude가 같은 채팅에서 그 결과를 사용할 수 있다. 연결된 Canva 도구 확인과 조회는 별도의 Claude 모델 호출을 발생시키지 않는다.
+왼쪽 **커넥트 → Canva**에서 연결한다. Claude Code에 Canva가 이미 연결돼 있으면 **Claude의 Canva 연결 사용**을 선택한다. Claude Code의 공식 제어 채널이 계정의 Canva MCP 도구를 호출하고, GPT와 Claude가 같은 채팅에서 그 결과를 사용할 수 있다. 연결된 Canva 도구 확인과 조회에는 별도 Claude 모델 호출이 필요하지 않다.
 
-“내 Canva에서 최근 수정한 디자인 세 개 찾아줘”라고 요청하면 열람할 수 있는 디자인의 제목과 원본 링크를 받는다. 같은 대화에서 하나를 지정해 페이지 수 등 제공되는 정보를 확인할 수 있다. 작업실은 디자인 검색·메타데이터 조회에 필요한 도구만 사용한다.
+“내 Canva에서 최근 수정한 디자인 세 개 찾아줘”라고 하면 디자인 제목과 원본 링크가 나온다. 이어서 “첫 번째 디자인의 1페이지에서 ‘봄 모집’을 ‘여름 모집’으로 바꿔서 PDF로 줘”라고 하면 변경 전후 문구가 표시된다. **변경 적용**을 누르거나 채팅으로 “적용해”라고 하면 Canva 원본에 저장하고 요청한 파일을 대화에 첨부한다. **취소**를 눌러 초안을 폐기할 수 있다. “첫 번째 디자인을 PNG로 줘”처럼 내보내기만 요청할 수도 있다. 지원하는 파일 형식과 편집 가능 여부는 디자인 및 Canva 계정의 권한에 따른다.
 
-다른 Canva 계정을 직접 연결하려면 개발자 포털에서 작업실 전용 앱의 Canva MCP를 켜고 카드에 표시된 콜백 주소를 등록한다. 작업실에 클라이언트 ID와 시크릿을 설정하거나 서버 환경 변수 `WORKSPACE_CANVA_CLIENT_ID`, `WORKSPACE_CANVA_CLIENT_SECRET`을 사용한다. Canva 동의 화면에서 승인하면 해당 계정으로 조회한다. 직접 연결은 `design:meta:read` 권한을 요청하며 개인 인증 정보는 소스에 들어가지 않는다. [Canva 공식 안내](https://www.canva.dev/docs/apps/mcp/access/)
+다른 Canva 계정을 직접 연결하려면 개발자 포털에서 작업실 전용 앱의 Canva MCP를 켜고 카드에 표시된 콜백 주소를 등록한다. 작업실에 클라이언트 ID와 시크릿을 설정하거나 서버 환경 변수 `WORKSPACE_CANVA_CLIENT_ID`, `WORKSPACE_CANVA_CLIENT_SECRET`을 사용한다. **조회 권한으로 연결**은 `design:meta:read`를 요청한다. 문구 변경과 파일 내보내기를 사용하려면 **편집·내보내기 권한으로 연결**을 선택한다. 이미 조회용으로 연결했다면 **편집·내보내기 권한 추가**를 누르고 Canva에서 `design:content:read`와 `design:content:write`를 추가로 승인한다. 추가 동의를 취소하면 기존 조회 연결을 계속 사용할 수 있다. [Canva 공식 안내](https://www.canva.dev/docs/apps/mcp/access/)
 
 ### 내 Google 계정 연결하기
 

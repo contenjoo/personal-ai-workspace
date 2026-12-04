@@ -3,6 +3,7 @@ import { copyFile, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { promisify } from 'node:util';
+import {pathExecutable} from './tool-paths.mjs';
 import { findArtifact, getInputs } from './work-files.mjs';
 
 const exec = promisify(execFile);
@@ -22,8 +23,15 @@ async function firstPage(entry, extension) {
     try {
       const namedFile = join(temp,'document'+extension);
       await copyFile(entry.file,namedFile);
-      await exec('/usr/bin/qlmanage',['-t','-s','1400','-o',temp,namedFile],{timeout:15000,maxBuffer:256*1024,cwd:tmpdir()});
-      const generated = namedFile+'.png';
+      const options={timeout:15000,maxBuffer:256*1024,cwd:tmpdir(),windowsHide:true};
+      const generated=namedFile+'.png';
+      if (process.platform==='darwin') {
+        await exec('/usr/bin/qlmanage',['-t','-s','1400','-o',temp,namedFile],options);
+      } else {
+        const converter=pathExecutable('pdftoppm');
+        if (extension!=='.pdf' || !converter) throw Error('preview unavailable');
+        await exec(converter,['-f','1','-l','1','-singlefile','-scale-to','1400','-png',namedFile,namedFile],options);
+      }
       const png = await readFile(generated);
       if (png.length>10*1024*1024 || !png.subarray(0,8).equals(pngSignature)) throw Error('thumbnail');
       await rename(generated,cached);
@@ -52,12 +60,16 @@ export async function handleArtifactPreview(req,res,path) {
   const extension = extname(name).toLowerCase();
   const base = '/api/artifacts/'+encodeURIComponent(id);
   const document = documents.has(extension);
-  const imageUrl = document && process.platform==='darwin' ? base+'/first-page.png' : undefined;
+  const pagePreview=document && (process.platform==='darwin' || (extension==='.pdf' && pathExecutable('pdftoppm')));
+  const imageUrl=pagePreview ? base+'/first-page.png' : undefined;
   if (match[2]==='first-page.png') {
     if (!imageUrl) { json(404,{error:'첫 페이지 보기를 지원하지 않는 형식입니다.'}); return true; }
     try { reply(200,'image/png',await firstPage(entry,extension)); }
     catch { json(503,{error:'첫 페이지 이미지를 열 수 없습니다. 본문 보기를 이용하세요.'}); }
     return true;
+  }
+  if (kind==='image' && ['.png','.jpg','.gif'].includes(extension)) {
+    json(200,{kind:'image',name,imageUrl:base+'/preview'}); return true;
   }
   if (kind==='video' && extension==='.mp4') {
     json(200,{kind:'video',name,videoUrl:base+'/preview'});

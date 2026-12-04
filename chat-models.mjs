@@ -3,7 +3,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {InputError} from './store.mjs';
 
-const supportedProviders = new Set(['codex','claude','chatgpt']);
+const supportedProviders = new Set(['codex','claude','chatgpt','gemini']);
 const modelId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/;
 export const defaultModel = {id:'', label:'구독 기본 모델'};
 

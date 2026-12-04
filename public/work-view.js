@@ -4,7 +4,7 @@ const teamStatus = {waiting:"대기 중",running:"작업 중",done:"완료",fail
 const activityClock = new Intl.DateTimeFormat("ko-KR",{hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
 function workAgentName(member) {
   const model = providers.find(p => p.id === member.provider)?.models?.find(m => member.model && m.id === member.model);
-  return model?.label || member.model || ({codex:"ChatGPT · Codex",claude:"Claude",chatgpt:"ChatGPT"})[member.provider] || "에이전트";
+  return model?.label || member.model || ({codex:"ChatGPT · Codex",claude:"Claude",chatgpt:"ChatGPT",gemini:"Gemini"})[member.provider] || "에이전트";
 }
 function workActor(team,index) {
   return Number.isInteger(index) && team[index] ? teamSeatName(index) + " · " + workAgentName(team[index]) : "작업실";
@@ -99,7 +99,7 @@ function syncWorkView(view,{team=[],activity=[],message="",mode="live",partial=f
     seat.dataset.key = seatKey;
     seat.dataset.state = seatState;
     const [glyph,identity,status,brief] = seat.firstElementChild.children;
-    glyph.textContent = member.provider === "claude" ? "C" : ["chatgpt","codex"].includes(member.provider) ? "G" : "A";
+    glyph.textContent = ({claude:"C",chatgpt:"G",codex:"G",gemini:"✦"})[member.provider] || "A";
     glyph.dataset.provider = member.provider || "";
     glyph.setAttribute("aria-hidden","true");
     identity.replaceChildren(el("small",team.length===1 ? "담당 에이전트" : teamSeatName(i)),el("strong",workAgentName(member)));

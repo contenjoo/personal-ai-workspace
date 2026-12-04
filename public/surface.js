@@ -88,6 +88,11 @@ const surfaceDesk = (() => {
         const player=document.createElement("video");
         player.controls=true;player.playsInline=true;player.preload="metadata";player.src=base+"/preview";
         player.setAttribute("aria-label",file.name+" 영상 미리보기");body.append(player);
+      } else if (data.kind==="image" && data.imageUrl===base+"/preview") {
+        const figure=node("figure",null,"desk-page");
+        const image=node("img");image.alt=file.name;image.src=data.imageUrl;
+        image.addEventListener("error",()=>figure.replaceChildren(node("figcaption","이미지를 열 수 없습니다. 원본을 다운로드해 주세요.")),{once:true});
+        figure.append(image);body.append(figure);
       } else if(data.kind==="document") {
         if (data.imageUrl===base+"/first-page.png") {
           const figure=node("figure",null,"desk-page");
@@ -383,4 +388,49 @@ const surfaceDesk = (() => {
   $("browser-connect-form").addEventListener("submit",e=>{e.preventDefault();void connect("browser");});
   $("mac-connect-form").addEventListener("submit",e=>{e.preventDefault();void connect("mac");});
   return {context,openFile,fromRun,complete,loadConnectors,attachment:()=>reference,verifiedAttachment:()=>validateReference(reference,true)};
+})();
+
+(() => {
+  const dialog = document.getElementById("connectors");
+  const search = document.getElementById("connector-search");
+  const clear = document.getElementById("connector-clear");
+  const status = document.getElementById("connector-matches");
+  const groups = Array.from(dialog.querySelectorAll("[data-connector-group]"), group => ({
+    group,
+    services: Array.from(group.querySelectorAll("[data-connector-terms]"), card => {
+      const copy = card.querySelector(".service-copy");
+      return {card, terms: normalize([copy.querySelector("strong").textContent, copy.querySelector("small").textContent, card.dataset.connectorTerms].join(" "))};
+    })
+  }));
+
+  function normalize(value) {
+    return value.normalize("NFKC").trim().toLowerCase();
+  }
+
+  function filter() {
+    const words = normalize(search.value).split(/\s+/).filter(Boolean);
+    let matches = 0;
+    for (const {group, services} of groups) {
+      let visible = 0;
+      for (const {card, terms} of services) {
+        card.hidden = !words.every(word => terms.includes(word));
+        if (!card.hidden) visible++;
+      }
+      group.hidden = visible === 0;
+      matches += visible;
+    }
+    clear.hidden = !search.value;
+    status.textContent = words.length ? (matches ? `검색 결과 ${matches}개` : "일치하는 서비스가 없습니다.") : "";
+  }
+
+  search.addEventListener("input", filter);
+  clear.addEventListener("click", () => {
+    search.value = "";
+    filter();
+    search.focus();
+  });
+  dialog.addEventListener("close", () => {
+    search.value = "";
+    filter();
+  });
 })();

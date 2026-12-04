@@ -96,7 +96,7 @@ function contribution(raw, task) {
   return {agentIndex:task.agentIndex,assignment:task.assignment,deliverable:raw.deliverable.trim(),files};
 }
 
-export async function runAgentTeam({members,request,context={},onStage,surfaceTask},askLead,askMember) {
+export async function runAgentTeam({members,request,context={},onStage,surfaceTask,recovery},askLead,askMember) {
   if (!Array.isArray(members) || !members.length || members.some(row=>typeof row?.provider!=='string' || typeof row.model!=='string')) {
     throw Error('팀에서 사용할 AI를 확인해 주세요.');
   }
@@ -104,7 +104,9 @@ export async function runAgentTeam({members,request,context={},onStage,surfaceTa
   const roster = members.map(({provider,model})=>({provider,model}));
   const input = {...context,request};
   onStage?.({phase:'team-plan'});
-  const plan = await getAssignments(roster,input,askLead);
+  const storedPlan=recovery?.teamResult('assignments');
+  const plan = storedPlan || await getAssignments(roster,input,askLead);
+  if (!storedPlan) recovery?.saveTeamResult('assignments',plan);
   const team = plan.map(({agentIndex,assignment,dependsOn})=>({...roster[agentIndex],role:agentIndex===0?'lead':'member',assignment,dependsOn,status:'waiting'}));
   onStage?.({phase:'team-assigned',team:team.map(member=>({...member}))});
   const pending = new Map();
@@ -115,6 +117,13 @@ export async function runAgentTeam({members,request,context={},onStage,surfaceTa
     if (pending.has(index)) return pending.get(index);
     const task = plan[index];
     const promise = Promise.all(task.dependsOn.map(run)).then(async dependencies => {
+      recovery?.check();
+      const prior=recovery?.teamResult('member'+index);
+      if (prior) {
+        team[index].status='done';
+        onStage?.({phase:'team-member-finished',agentIndex:index,status:'done',...contributionPreview(prior)});
+        return prior;
+      }
       const upstream = dependencies.map((item, i) => item ? {...item,status:'done'} :
         {agentIndex:task.dependsOn[i],assignment:plan[task.dependsOn[i]].assignment,status:'failed'});
       const label = (roster[index].model || roster[index].provider) + ' · ' + task.assignment.slice(0,70);
@@ -130,9 +139,11 @@ export async function runAgentTeam({members,request,context={},onStage,surfaceTa
         const result = await askMember(roster[index],workerRules,{...input,screenEvidence,agentIndex:index,role:team[index].role,
           assignment:task.assignment,dependencies:upstream},memberShape);
         actual = contribution(result,task);
+        recovery?.saveTeamResult('member'+index,actual);
         team[index].status = 'done';
         return actual;
-      } catch {
+      } catch (error) {
+        if (error.entrustedInterrupted || error.code==='ENTRUSTED_REVIEW') throw error;
         team[index].status = 'failed';
         return null;
       } finally {

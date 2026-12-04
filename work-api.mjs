@@ -1,9 +1,14 @@
+import {importedContext} from './local-history-store.mjs';
+import {WorkRecovery,reviewRequired} from './work-recovery.mjs';
+import {canvaDraftDecision} from './canva-chat.mjs';
+import {finishCanvaTask} from './canva-actions.mjs';
+import { materializeCanvaExport } from './canva-export.mjs';
 import { surfaceReference } from './surface-agent.mjs';
 import { requestedModels } from './chat-models.mjs';
 import { requestsEasyCutState, requestsEasyCutOpen, readEasyCutProjectState, openEasyCutArtifact } from './easycut.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { getPreferences, getTask, addTask, saveEasyCutNotice, findCompletedWork, InputError, stringField } from './store.mjs';
-import { saveUpload, getInputs, materializeWork, sendArtifact, discardArtifacts } from './work-files.mjs';
+import { saveUpload, getInputs, materializeWork, recoverArtifact, sendArtifact, discardArtifacts } from './work-files.mjs';
 import { excerpt, fileExcerpt } from './work-activity.mjs';
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -27,6 +32,7 @@ function logActivity(state,kind,label,{agentIndex,from,to,preview,files,status,e
   }
   if (list.length>=80) list.splice(1,1);
   list.push(event);
+  state.notify?.();
 }
 
 function contextFor(parentId, attachments) {
@@ -35,8 +41,13 @@ function contextFor(parentId, attachments) {
   let current = parentId && getTask(parentId);
   if (parentId && !current) throw new InputError('이어갈 작업을 찾을 수 없습니다.');
   for (let depth = 0; current && depth < 4; depth++) {
+    if (current.localHistory) {
+      history.unshift({title:current.title, provider:current.provider, messages:importedContext(current.id)});
+      break;
+    }
     history.unshift({request: current.request, title: current.title, provider:current.provider, model:current.model,
       body: current.responses ? current.responses.filter(r=>!r.error).map(r=>'['+(r.model || r.provider)+'] '+r.body.slice(0,2400)).join('\n\n') : current.body.slice(0,6000),
+      ...(current.canvaDraft?.state==='pending' ? {canvaDraftPending:true} : {}),
       sources:(current.sources || []).map(({title,url})=>({title,url})),
       team:current.team?.map(({provider,model,assignment,status})=>({provider,model,assignment,status})),
       skills: (current.skills || []).map(({id,name}) => ({id,name})),
@@ -49,39 +60,64 @@ function contextFor(parentId, attachments) {
   return {history, ids: [...ids]};
 }
 
-async function buildOutputs(plan, inputs, state) {
+async function buildOutputs(plan, inputs, state, recovery) {
   const jobs = [
     ...(plan.files || []).map(file => ({name:file.name, plan:{files:[file]}})),
     ...(plan.videos || []).map(video => ({name:video.name, plan:{videos:[video]}})),
     ...(plan.compositions || []).map(scene => ({name:scene.name, plan:{compositions:[scene],guideEvidence:plan.guideEvidence}})),
   ];
-  if (jobs.length + (plan.compositions?.length || 0) > 12) throw new InputError('한 요청에서 만들 수 있는 결과 파일은 12개입니다.');
+  if (jobs.length + (plan.compositions?.length || 0) + (plan.canvaExport?.urls?.length || 0) > 12) throw new InputError('한 요청에서 만들 수 있는 결과 파일은 12개입니다.');
   const artifacts = [];
   const issues = [...(plan.issues || [])];
   try {
-    for (const job of jobs) {
+    if (plan.canvaExport) {
+      logActivity(state,'tool','Canva 내보내기 파일 다운로드',{status:'running'});
+      recovery?.check();
+      const files=await materializeCanvaExport(plan.canvaExport,{stableIds:recovery?.slots('canva',plan.canvaExport.urls.length)});
+      artifacts.push(...files);
+      logActivity(state,'artifact','Canva 내보내기 파일 저장',{files:files.map(file=>file.name),status:'done'});
+    }
+    for (const [index,job] of jobs.entries()) {
+      recovery?.check();
       logActivity(state,'tool',job.plan.compositions || job.plan.videos ? '영상 렌더링 시작' : '결과 파일 작성 시작',{files:[job.name],status:'running'});
       try {
-        const output=await materializeWork(job.plan, inputs);
+        const output=await materializeWork(job.plan, inputs,recovery?.slots('output'+index,job.plan.compositions?2:1));
         artifacts.push(...output);
         const sceneSource=output.find(file=>file.name.toLowerCase().endsWith('.tsx'));
         const sources=job.plan.files || (sceneSource && job.plan.compositions?.map(scene=>({name:sceneSource.name,content:scene.tsx})));
         logActivity(state,'artifact','결과 파일 생성',{files:output.map(file=>file.name),excerpt:fileExcerpt(sources,{authoredDocument:true}),status:'done'});
       } catch (error) {
         logActivity(state,'artifact','결과 파일 생성 실패',{files:[job.name],status:'failed'});
-        if (!(error instanceof InputError)) throw error;
+        if (!(error instanceof InputError) || error.code==='ENTRUSTED_REVIEW' || error.entrustedInterrupted) throw error;
         issues.push(job.name + ' — ' + error.message);
       }
     }
     if (jobs.length && !artifacts.length && !plan.event) throw new InputError(issues.join(' / '));
     return {artifacts, issues};
   } catch (error) {
-    await discardArtifacts(artifacts);
+    if (!recovery) await discardArtifacts(artifacts);
     throw error;
   }
 }
 
-export function workRoutes({runWork, google, jooShow, canva, surfaces, skillCatalog, searchPublicSkills, installSkill, date, json, readObject}) {
+export function normalizeWorkRequest(body) {
+  const request = stringField(body.request,8000,'요청');
+  const models = requestedModels(body);
+  const previousTaskId = body.previousTaskId || undefined;
+  const attachmentIds = body.attachmentIds ?? [];
+  const id = body.clientRequestId ?? randomUUID();
+  if (typeof id !== 'string' || !uuid.test(id) || (previousTaskId && (typeof previousTaskId !== 'string' || !uuid.test(previousTaskId))) || !Array.isArray(attachmentIds) || attachmentIds.length > 8 ||
+    !attachmentIds.every(item => typeof item==='string' && uuid.test(item))) throw new InputError('대화 또는 첨부 파일 정보를 확인해 주세요.');
+  const normalized = {provider:models[0].provider, request, previousTaskId, attachmentIds:[...new Set(attachmentIds)]};
+  const surface=surfaceReference(body.surface);
+  if (surface) normalized.surface=surface;
+  if (models.length > 1) normalized.models = models;
+  else if (models[0].model) normalized.model = models[0].model;
+  const fingerprint = createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+  return {normalized,id,fingerprint};
+}
+
+export function workRoutes({runWork, google, jooShow, canva, surfaces, skillCatalog, searchPublicSkills, installSkill, date, json, readObject, openEasyCut=openEasyCutArtifact}) {
   const pending = new Map();
   const recent = new Map();
   const remember = (id, value) => {
@@ -89,13 +125,15 @@ export function workRoutes({runWork, google, jooShow, canva, surfaces, skillCata
     if (recent.size > 120) recent.delete(recent.keys().next().value);
   };
 
-  async function answer(members, request, inputs, history, state, easyCutState, surfaceTask) {
+  async function answer(members, request, inputs, history, state, easyCutState, surfaceTask, recovery) {
     const {provider,model} = members[0];
     state.stage = 'planning';
     state.message = '요청을 살펴보고 결과를 작성하고 있어요.';
-    let plan;
-    try {
-      plan = await runWork({provider, model, members, request, google, jooShow, canva, easyCutState, surfaceTask, skillCatalog, searchPublicSkills, installSkill, today: date(), preferences: getPreferences(), inputs, previous: history,
+    let plan=recovery?.data.plan && await recovery.restorePlan(canva);
+    if (!plan) try {
+      const snapshot=recovery?.data.settings || {today:date(),preferences:getPreferences()};
+      if (recovery && !recovery.data.settings) recovery.save({settings:snapshot});
+      plan = await runWork({provider, model, members, request, google, jooShow, canva:recovery?recovery.canva(canva):canva, easyCutState, surfaceTask, skillCatalog, searchPublicSkills, installSkill, ...snapshot, inputs, previous: history,recovery,
         onStage: ({phase,roles,skills,skill,label,team,agentIndex,status,from,to,preview,files,excerpt,forMerge}) => {
           if (phase === 'team-assigned') {
             state.team = team.map(row=>({...row}));
@@ -162,7 +200,10 @@ export function workRoutes({runWork, google, jooShow, canva, surfaces, skillCata
           state.message = names + ' 담당이 작업하고 있어요.';
           logActivity(state,'work',names+' 담당 작업 시작',{status:'running'});
         }});
+      recovery?.savePlan(plan,state);
     } catch (error) {
+      if (error.entrustedInterrupted || error.code==='ENTRUSTED_REVIEW') throw error;
+      if (recovery?.data.effect) throw reviewRequired(recovery.data.effect);
       if (error instanceof InputError) throw error;
       const reason = typeof error.message === 'string' && /^(?:[가-힣]|ChatGPT|Codex|Claude|OpenAI)/u.test(error.message)
         ? error.message : 'AI 응답을 받지 못했습니다. 연결 상태를 확인하고 다시 시도하세요.';
@@ -170,7 +211,7 @@ export function workRoutes({runWork, google, jooShow, canva, surfaces, skillCata
     }
     state.stage = 'building';
     state.message = plan.compositions?.length ? 'TSX 장면을 MP4로 렌더링하고 있어요.' : '결과 파일을 만들고 확인하고 있어요.';
-    const {artifacts, issues} = await buildOutputs(plan, inputs, state);
+    const {artifacts, issues} = await buildOutputs(plan, inputs, state, recovery);
     const sources = (plan.sources || []).filter(source => {
       try {return typeof source.title === 'string' && ['https:','http:'].includes(new URL(source.url).protocol);} catch {return false;}
     }).slice(0, 40);
@@ -179,59 +220,110 @@ export function workRoutes({runWork, google, jooShow, canva, surfaces, skillCata
       answerBody = '만든 파일: ' + artifacts.map(file => file.name).join(', ') + '\n\n완료하지 못한 작업\n' + issues.map(issue => '• ' + issue).join('\n');
     }
     return {provider, model, team:plan.team, title:plan.title, body:answerBody, event:plan.event, skills:plan.skills,
-      skillDiscovery:plan.skillDiscovery, sources, issues, artifacts:artifacts.map(publicFile)};
+      skillDiscovery:plan.skillDiscovery, canvaDraft:plan.canvaDraft, sources, issues, artifacts:artifacts.map(publicFile)};
   }
 
-  async function execute(body, id, fingerprint, state) {
+  async function openVideo(artifacts,inputs,state,recovery) {
+    const candidates=artifacts.filter(isMovie);
+    const choices=candidates.length ? candidates : inputs.filter(isMovie);
+    if (choices.length!==1) return choices.length ? '편집할 영상 아래에서 ‘EasyCut에서 편집’을 선택하세요.' : '작업실에서 만든 MP4를 먼저 선택하세요.';
+    if (recovery?.data.easyCutStarted) return '중단 전에 EasyCut 열기를 요청했는지 확인할 수 없습니다. EasyCut 창을 확인하고 필요하면 영상 아래에서 다시 여세요.';
+    const video=choices[0];
+    logActivity(state,'tool','EasyCut에 편집 열기 요청',{files:[video.name],status:'running'});
+    recovery?.save({easyCutStarted:true});
+    let handoff;
+    try {handoff=await openEasyCut(video.id);}
+    catch(error) {
+      logActivity(state,'tool','EasyCut 열기 요청 실패',{status:'failed'});
+      return error instanceof InputError ? error.message : 'EasyCut에 영상을 전달하지 못했습니다.';
+    }
+    logActivity(state,'tool',handoff.opened?'EasyCut에 열기 요청 전달':'EasyCut 열기 요청 확인 실패',{files:[video.name],status:handoff.opened?'done':'failed'});
+    return handoff.opened ? 'EasyCut에 '+handoff.name+' 열기를 요청했습니다.' : 'EasyCut 열기를 확인하지 못했습니다.';
+  }
+
+  async function deliverReady(ready,receipt,state,recovery) {
+    if (requestsEasyCutOpen(ready.request)) {
+      state.activity=[...ready.activity];
+      const notice=recovery.data.easyCutNotice || await openVideo(ready.artifacts,ready.inputs,state,recovery);
+      recovery.save({easyCutNotice:notice});
+      logActivity(state,'done',ready.issues.length?'완성된 부분 저장':'최종 결과 저장',{status:'done'});
+      ready={...ready,activity:state.activity,easyCutNotice:notice};
+    }
+    recovery.check();
+    return addTask(ready,receipt);
+  }
+
+  async function execute(body, id, fingerprint, state, recovery) {
     const {request, previousTaskId, attachmentIds} = body;
     const models = requestedModels(body);
+    const decision = previousTaskId && !attachmentIds.length && canvaDraftDecision(request);
+    const parent=decision && getTask(previousTaskId);
+    const original=parent?.entrustedAnchor && recovery?.hooks.jobId===parent.entrustedJobId
+      ? parent.parentId && getTask(parent.parentId) : parent;
+    if (decision && original?.canvaDraft) {
+      if (recovery?.data.effect && ['pending','committing','cancelling','unknown'].includes(original.canvaDraft.state))
+        throw reviewRequired(recovery.data.effect);
+      recovery?.markEffect('Canva 변경 요청');
+      const updated = await finishCanvaTask(original.id, decision, canva);
+      recovery?.check();
+      if (recovery && ['committing','cancelling','exporting','unknown'].includes(updated.canvaDraft.state)) {
+        throw reviewRequired('Canva 변경 요청');
+      }
+      return addTask({provider:models[0].provider, model:models[0].model, request, parentId:previousTaskId,
+        title:updated.title, body:updated.body, sources:updated.sources, entrustedJobId:recovery?.hooks.jobId, artifacts:updated.artifacts || [], inputs:[]}, {id,fingerprint});
+    }
+    if (recovery?.data.effect && !recovery.data.plan) throw reviewRequired(recovery.data.effect);
+    if (recovery?.data.ready) {
+      const ready=recovery.data.ready;
+      for (const file of ready.artifacts) {
+        if (!await recoverArtifact(file.id,file.name)) throw reviewRequired('저장한 결과 파일');
+      }
+      return deliverReady(ready,{id,fingerprint},state,recovery);
+    }
     const {history, ids} = contextFor(previousTaskId, attachmentIds);
-    const inputs = await getInputs(ids);
+    const inputs = await getInputs(ids,{verify:Boolean(recovery)});
     if (inputs.length) logActivity(state,'tool','첨부 자료 읽기 완료',{files:inputs.map(file=>file.name),status:'done'});
     let easyCutState;
-    if (requestsEasyCutState(request)) {
+    if (!recovery?.data.plan && requestsEasyCutState(request)) {
       logActivity(state,'tool','EasyCut 프로젝트 상태 조회',{status:'running'});
       easyCutState=await readEasyCutProjectState();
     }
-    const surfaceTask = await surfaces?.acquire(request,body.surface,id,(ref,label,agentIndex,status='running')=>{
+    const surfaceTask = !recovery?.data.plan && await surfaces?.acquire(request,body.surface,id,(ref,label,agentIndex,status='running')=>{
       state.surface=ref;
       state.message=label;
       logActivity(state,'tool',label,{agentIndex,status});
     });
     let plan;
-    try {plan=await answer(models,request,inputs,history,state,easyCutState,surfaceTask);}
-    finally {surfaceTask?.close();}
-    if(surfaceTask) plan.surface=surfaceTask.ref;
+    try {
+      if (surfaceTask) recovery?.markEffect('작업 화면의 동작');
+      plan=await answer(models,request,inputs,history,state,easyCutState,surfaceTask,recovery);
+    } finally {if (surfaceTask) surfaceTask.close();}
+    if (surfaceTask || recovery?.data.surface) plan.surface=surfaceTask?.ref || recovery?.data.surface;
     const {artifacts,issues} = plan;
     const opensEasyCut = requestsEasyCutOpen(request);
     let task;
     try {
       const savedState={activity:[...state.activity]};
       if (!opensEasyCut) logActivity(savedState,'done',issues.length ? '완성된 부분 저장' : '최종 결과 저장',{status:'done'});
-      task = addTask({...plan, activity:savedState.activity, request, issues, parentId:previousTaskId, inputs:inputs.map(publicFile), artifacts}, {id,fingerprint});
+      const ready={...plan, activity:savedState.activity, request, issues, parentId:previousTaskId, inputs:inputs.map(publicFile), artifacts,
+        entrustedJobId:recovery?.hooks.jobId};
+      if (recovery) {
+        recovery.save({ready});
+        return await deliverReady(ready,{id,fingerprint},state,recovery);
+      }
+      task = addTask(ready,{id,fingerprint});
       state.activity=savedState.activity;
     } catch (error) {
-      await discardArtifacts(artifacts);
+      if (!recovery && plan.canvaDraft?.transactionId) {
+        await canva.finishTextEdit(plan.canvaDraft.transactionId,'cancel').catch(()=>{});
+      }
+      if (!recovery) await discardArtifacts(artifacts);
       const winner = findCompletedWork(id);
       if (winner?.fingerprint === fingerprint) return winner.task;
       throw error;
     }
     if (opensEasyCut) {
-      const candidates = artifacts.filter(isMovie);
-      const choices = candidates.length ? candidates : inputs.filter(isMovie);
-      try {
-        if (choices.length === 1) {
-          logActivity(state,'tool','EasyCut에 편집 열기 요청',{files:[choices[0].name],status:'running'});
-          const handoff = await openEasyCutArtifact(choices[0].id);
-          task.easyCutNotice = handoff.opened ? 'EasyCut에 '+handoff.name+' 열기를 요청했습니다.' : 'EasyCut 열기를 확인하지 못했습니다.';
-          logActivity(state,'tool',handoff.opened ? 'EasyCut에 열기 요청 전달' : 'EasyCut 열기 요청 확인 실패',{files:[choices[0].name],status:handoff.opened?'done':'failed'});
-        } else {
-          task.easyCutNotice = choices.length ? '편집할 영상 아래에서 ‘EasyCut에서 편집’을 선택하세요.' : '작업실에서 만든 MP4를 먼저 선택하세요.';
-        }
-      } catch (error) {
-        task.easyCutNotice = error instanceof InputError ? error.message : 'EasyCut에 영상을 전달하지 못했습니다.';
-        logActivity(state,'tool','EasyCut 열기 요청 실패',{status:'failed'});
-      }
+      task.easyCutNotice=await openVideo(artifacts,inputs,state);
       logActivity(state,'done',issues.length ? '완성된 부분 저장' : '최종 결과 저장',{status:'done'});
       task.activity=state.activity;
       saveEasyCutNotice(task.id,task.easyCutNotice,task.activity);
@@ -239,7 +331,7 @@ export function workRoutes({runWork, google, jooShow, canva, surfaces, skillCata
     return task;
   }
 
-  return async function handle(req, res, path, origin) {
+  async function handle(req, res, path, origin) {
     const status = path.match(/^\/api\/work-status\/([a-f0-9-]+)$/i);
     if (req.method === 'GET' && status) {
       const job = pending.get(status[1]) || recent.get(status[1]);
@@ -270,19 +362,7 @@ export function workRoutes({runWork, google, jooShow, canva, surfaces, skillCata
 
     if (media !== 'application/json') {json(res,403,{error:'이 앱의 대화에서 요청해 주세요.'}); return true;}
     const body = await readObject(req);
-    const request = stringField(body.request,8000,'요청');
-    const models = requestedModels(body);
-    const previousTaskId = body.previousTaskId || undefined;
-    const attachmentIds = body.attachmentIds ?? [];
-    const id = body.clientRequestId ?? randomUUID();
-    if (typeof id !== 'string' || !uuid.test(id) || (previousTaskId && (typeof previousTaskId !== 'string' || !uuid.test(previousTaskId))) || !Array.isArray(attachmentIds) || attachmentIds.length > 8 ||
-      !attachmentIds.every(item => typeof item==='string' && uuid.test(item))) throw new InputError('대화 또는 첨부 파일 정보를 확인해 주세요.');
-    const normalized = {provider:models[0].provider, request, previousTaskId, attachmentIds:[...new Set(attachmentIds)]};
-    const surface=surfaceReference(body.surface);
-    if (surface) normalized.surface=surface;
-    if (models.length > 1) normalized.models = models;
-    else if (models[0].model) normalized.model = models[0].model;
-    const fingerprint = createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+    const {normalized,id,fingerprint}=normalizeWorkRequest(body);
     const prior = findCompletedWork(id);
     const running = pending.get(id);
     if ((prior && prior.fingerprint !== fingerprint) || (running && running.fingerprint !== fingerprint)) {
@@ -315,5 +395,26 @@ export function workRoutes({runWork, google, jooShow, canva, surfaces, skillCata
       });
     }
     return true;
+  }
+
+  handle.runEntrusted=async function runEntrusted(body,runId,options) {
+    const {normalized,id,fingerprint}=normalizeWorkRequest({...body,clientRequestId:runId});
+    const prior=findCompletedWork(id);
+    if (prior) {
+      if (prior.fingerprint!==fingerprint) throw new InputError('다른 요청이 이미 이 실행 번호를 사용하고 있습니다.');
+      return prior.task;
+    }
+    const recovery=new WorkRecovery(id,options);
+    recovery.check();
+    if (recovery.data.fingerprint && recovery.data.fingerprint!==fingerprint) throw new InputError('저장된 실행 조건과 현재 요청이 다릅니다.');
+    if (!recovery.data.fingerprint) recovery.save({fingerprint});
+    const state={activity:[...(recovery.data.activity || [])],stage:'preparing',message:'맡긴 일을 준비하고 있어요.'};
+    state.notify=()=>{
+      recovery.check();
+      options.progress?.({stage:state.stage,message:state.message,activity:state.activity,team:state.team});
+    };
+    logActivity(state,'request',recovery.data.plan?'저장한 단계부터 재개':'맡긴 일 실행',{status:'done'});
+    return execute(normalized,id,fingerprint,state,recovery);
   };
+  return handle;
 }

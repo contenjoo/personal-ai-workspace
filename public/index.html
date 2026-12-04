@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>내 대화</title>
+  <title>내 작업실</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/work-view.css">
   <script src="/markdown-it.js" defer></script>
@@ -14,6 +14,9 @@
   <script src="/surface.js" defer></script>
   <script src="/canva.js" defer></script>
   <script src="/usage.js" defer></script>
+  <script src="/entrusted.js" defer></script>
+  <script src="/local-history.js" defer></script>
+  <script src="/update.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -27,16 +30,25 @@
       </div>
       <nav class="side-actions" aria-label="작업실 탐색">
         <button type="button" id="new-chat" class="nav-btn"><span class="icon icon-plus" aria-hidden="true">＋</span>새 대화</button>
-        <button type="button" data-open="history" class="nav-btn"><span class="icon icon-history" aria-hidden="true"></span>대화 기록<span id="reminder-dot" hidden aria-label="확인할 알림 있음">●</span></button>
+        <button type="button" data-open="entrusted" class="nav-btn" aria-haspopup="dialog" aria-controls="entrusted"><span class="icon icon-entrusted" aria-hidden="true"></span>맡긴 일<span id="entrusted-count" class="jobs-count" hidden></span></button>
+        <button type="button" data-open="history" class="nav-btn" aria-haspopup="dialog" aria-controls="history"><span class="icon icon-history" aria-hidden="true"></span>대화 기록<kbd id="history-shortcut" aria-hidden="true"></kbd><span id="reminder-dot" hidden aria-label="확인할 알림 있음">●</span></button>
         <button type="button" data-open="connectors" class="nav-btn" aria-haspopup="dialog" aria-controls="connectors"><span class="icon icon-connect" aria-hidden="true"></span>커넥트</button>
         <button type="button" data-open="skills" class="nav-btn" aria-haspopup="dialog" aria-controls="skills"><span class="icon icon-skills" aria-hidden="true"></span>스킬</button>
         <button type="button" data-open="usage" class="nav-btn" aria-haspopup="dialog" aria-controls="usage"><span class="icon icon-usage" aria-hidden="true"></span>AI 사용량</button>
       </nav>
       <section class="side-recent" aria-labelledby="recent-title">
-        <h2 id="recent-title">최근 대화</h2>
+        <div class="recent-heading">
+          <h2 id="recent-title">최근 대화</h2>
+          <button type="button" class="history-import-link" data-open="local-history" aria-haspopup="dialog" aria-controls="local-history">로컬 기록 가져오기</button>
+        </div>
         <div id="recent-tasks"><p class="recent-empty">대화를 불러오는 중…</p></div>
       </section>
       <div class="side-bottom">
+        <section id="update-notice" class="update-notice" aria-labelledby="update-notice-title" hidden>
+          <div class="update-notice-head"><h2 id="update-notice-title">작업실 업데이트</h2><button type="button" id="update-dismiss" aria-label="이 버전 알림 닫기" title="이 버전 알림 닫기">×</button></div>
+          <p id="update-notice-version"></p>
+          <div class="update-links" id="update-notice-links"></div>
+        </section>
         <button type="button" data-open="settings" class="nav-btn"><span class="icon icon-sliders" aria-hidden="true"></span>설정</button>
         <section class="connection-box" aria-labelledby="connection-title">
           <div class="connection-heading"><h2 id="connection-title">사용할 AI</h2><button id="manage-providers" class="link-manage" type="button" data-open="connections">연결 관리</button></div>
@@ -46,13 +58,13 @@
             <select id="provider" disabled><option value="">연결 확인 중</option></select>
             <button id="connect-provider" type="button" data-open="connections" hidden>AI 구독 연결하기</button>
           </div>
-          <div id="chat-models" hidden>
+          <details id="chat-models" hidden><summary>팀 구성<span id="team-mode"></span></summary><div class="team-options">
             <label class="auto-team"><input id="auto-team" type="checkbox" checked>자동 팀 구성</label>
             <label class="model-role" for="primary-model">팀 조율 모델</label>
             <select id="primary-model" class="model-select" disabled></select>
             <div id="comparison-models"></div>
             <button type="button" id="add-model" class="model-add">+ 팀원 모델 추가</button>
-          </div>
+          </div></details>
         </section>
       </div>
     </aside>
@@ -62,9 +74,13 @@
         <span class="workspace-location">작업실</span><span class="path-separator" aria-hidden="true">/</span><strong id="conversation-heading">새 대화</strong>
       </header>
   <main id="workspace">
-    <section id="intro" aria-labelledby="intro-title"><h1 id="intro-title">무엇을 맡길까요?</h1></section>
+    <section id="intro" aria-labelledby="intro-title">
+      <div class="intro-copy"><h1 id="intro-title">무엇을 맡길까요?</h1><p class="intro-team"><span id="intro-team-state">AI 연결을 확인하고 있어요.</span><button type="button" id="intro-team-action" hidden>팀 보기</button></p></div>
+      <div class="paper-tray" aria-hidden="true"><i class="tray-grid"></i><i class="tray-sheet sheet-back"></i><i class="tray-sheet sheet-mid"></i><i class="tray-sheet sheet-front"></i></div>
+    </section>
     <section id="thread" hidden aria-label="현재 대화">
       <div id="messages"></div>
+      <div id="entrusted-chat" aria-label="이 대화에 맡긴 일" hidden></div>
       <div id="pending" hidden></div>
     </section>
 
@@ -109,27 +125,72 @@
         <div id="file-list" aria-label="첨부한 파일"></div>
         <label class="sr-only" for="request">맡길 일</label>
         <textarea id="request" rows="2" required maxlength="8000" placeholder="할 일을 한 줄로 적거나 파일을 첨부하세요."></textarea>
+        <button id="entrusted-suggestion" class="quiet jobs-proposal" type="button" hidden></button>
+        <div id="entrusted-options" class="jobs-options" hidden>
+          <div class="jobs-fields">
+            <label>언제 실행할까요?<select id="entrusted-kind"><option value="now">지금 한 번</option><option value="once">한 번 예약</option><option value="daily">매일</option><option value="weekdays">평일마다</option><option value="weekly">매주</option></select></label>
+            <label id="entrusted-date-wrap" hidden>실행 일시<input id="entrusted-date" type="datetime-local"></label>
+            <label id="entrusted-day-wrap" hidden>요일<select id="entrusted-day"><option value="1">월요일</option><option value="2">화요일</option><option value="3">수요일</option><option value="4">목요일</option><option value="5">금요일</option><option value="6">토요일</option><option value="0">일요일</option></select></label>
+            <label id="entrusted-time-wrap" hidden>시각<input id="entrusted-time" type="time" value="08:00"></label>
+          </div>
+          <small id="entrusted-zone" hidden></small>
+          <div class="jobs-folder"><button type="button" class="secondary" id="entrusted-pick">자료 폴더 선택</button><span id="entrusted-folder"></span><button type="button" class="quiet" id="entrusted-clear" hidden>폴더 해제</button></div>
+          <label id="entrusted-existing-wrap" hidden><input type="checkbox" id="entrusted-existing"> 현재 파일도 포함</label>
+          <p id="entrusted-setup-status" role="status" class="feedback"></p>
+        </div>
         <div class="compose-tools">
-          <button type="button" id="attach" class="icon-btn" title="파일 첨부" aria-label="파일 첨부"><span class="paperclip" aria-hidden="true"></span></button>
+          <button type="button" id="attach" class="icon-btn" title="파일 첨부" aria-label="파일 첨부"><span class="paperclip" aria-hidden="true"></span><span>파일 첨부</span></button>
           <input type="file" id="files" multiple hidden>
-          <button type="submit" id="submit-task" class="send" disabled aria-label="요청 보내기" title="요청 보내기"><span class="arrow-up" aria-hidden="true"></span></button>
+          <label class="jobs-toggle"><input type="checkbox" id="entrusted-mode" aria-controls="entrusted-options"><span>백그라운드로 맡기기</span></label>
+          <span class="compose-keyhint" aria-hidden="true">Shift + Enter로 줄바꿈</span>
+          <button type="submit" id="submit-task" class="send" disabled aria-label="요청 보내기" title="요청 보내기"><span>보내기</span><span class="arrow-up" aria-hidden="true"></span></button>
         </div>
       </form>
       <p id="task-status" role="status" class="feedback"></p>
-      <div class="examples" aria-label="요청 예시">
-        <button type="button" data-example="document"><span class="example-icon doc-icon" aria-hidden="true"></span><span class="example-copy"><strong>문서 작성</strong><small>강의안을 워드 파일로</small></span></button>
-        <button type="button" data-example="video"><span class="example-icon video-icon" aria-hidden="true"></span><span class="example-copy"><strong>영상 만들기</strong><small>한 줄로 제목 애니메이션</small></span></button>
-        <button type="button" data-example="code"><span class="example-icon code-icon" aria-hidden="true">‹›</span><span class="example-copy"><strong>코딩</strong><small>웹에서 쓰는 타이머</small></span></button>
-      </div>
+      <section class="examples" aria-labelledby="examples-title"><h2 id="examples-title">예시로 시작</h2>
+        <button type="button" data-example="document"><span class="example-icon doc-icon" aria-hidden="true"></span><span class="example-copy"><strong>문서 작성</strong><small>강의안을 Word로</small></span></button>
+        <button type="button" data-example="video"><span class="example-icon video-icon" aria-hidden="true"></span><span class="example-copy"><strong>영상 만들기</strong><small>제목 애니메이션을 MP4로</small></span></button>
+        <button type="button" data-example="code"><span class="example-icon code-icon" aria-hidden="true">‹›</span><span class="example-copy"><strong>코드 작성</strong><small>웹 타이머를 HTML로</small></span></button>
+      </section>
     </div>
   </main>
     </div>
   </div>
   <dialog id="mobile-nav" aria-label="작업실 메뉴"></dialog>
 
+  <dialog id="entrusted" aria-labelledby="entrusted-title">
+    <div class="drawer-head"><h2 id="entrusted-title">맡긴 일</h2><button type="button" data-close class="close" aria-label="맡긴 일 닫기">×</button></div>
+    <div class="drawer-body">
+      <div class="jobs-toolbar"><button class="secondary" type="button" id="entrusted-new">새 일 맡기기</button><button type="button" class="quiet" id="entrusted-refresh">새로고침</button></div>
+      <p id="entrusted-feedback" role="status" class="feedback"></p>
+      <div id="entrusted-list"><p class="empty">맡긴 일을 불러오는 중입니다.</p></div>
+    </div>
+  </dialog>
+  <dialog id="local-history" aria-labelledby="local-history-title" aria-describedby="local-history-hint">
+    <div class="drawer-head"><h2 id="local-history-title">로컬 기록 가져오기</h2><button type="button" data-close class="close" aria-label="로컬 기록 닫기">×</button></div>
+    <div class="drawer-body">
+      <p class="hint" id="local-history-hint">이 기기에 저장된 대화에서 내 메시지와 AI 답변을 가져옵니다. 도구 실행 로그는 제외됩니다.</p>
+      <fieldset class="local-source"><legend class="sr-only">기록을 가져올 앱</legend>
+        <label><input type="radio" name="local-provider" value="codex" checked><span>Codex</span></label>
+        <label><input type="radio" name="local-provider" value="claude"><span>Claude Code</span></label>
+        <label><input type="radio" name="local-provider" value="gemini"><span>Gemini CLI</span></label>
+      </fieldset>
+      <label class="sr-only" for="local-history-query">로컬 대화 검색</label>
+      <input id="local-history-query" class="history-query" type="search" placeholder="로컬 대화 검색" autocomplete="off">
+      <p id="local-history-count" class="history-count" role="status"></p>
+      <div id="local-history-list"></div>
+      <p id="local-history-feedback" class="feedback" role="status"></p>
+      <button type="button" id="local-history-retry" class="secondary" hidden>다시 불러오기</button>
+      <button type="button" id="local-history-more" class="secondary" hidden>더 보기</button>
+    </div>
+  </dialog>
   <dialog id="history" aria-labelledby="history-title">
     <div class="drawer-head"><h2 id="history-title">대화 기록</h2><button type="button" data-close class="close" aria-label="기록 닫기">×</button></div>
     <div class="drawer-body">
+      <div class="history-import-bar"><button type="button" class="secondary" data-open="local-history" aria-haspopup="dialog" aria-controls="local-history">로컬 기록 가져오기</button></div>
+      <label for="history-query" class="sr-only">대화 검색</label>
+      <input type="search" id="history-query" class="history-query" placeholder="제목이나 맡긴 일로 검색" autocomplete="off">
+      <p id="history-count" class="history-count" role="status"></p>
       <div id="reminder-summary" class="reminder-summary" hidden>
         <p id="reminder-count" role="status"></p><div id="reminder-links" class="reminder-links"></div>
         <p class="hint">브라우저 알림은 이 탭이 열려 있을 때 작동합니다.</p>
@@ -162,40 +223,31 @@
   </dialog>
   <dialog id="connectors" aria-labelledby="connectors-title">
     <div class="drawer-head"><h2 id="connectors-title">커넥트</h2><button type="button" data-close class="close" aria-label="커넥트 닫기">×</button></div>
+    <div class="connector-tools">
+      <label for="connector-search">서비스 찾기</label>
+      <div class="connector-searchbox">
+        <input type="search" id="connector-search" aria-controls="connector-catalog" autocomplete="off" placeholder="이름이나 기능으로 검색">
+        <button type="button" id="connector-clear" class="quiet" hidden>지우기</button>
+      </div>
+      <p id="connector-matches" role="status" aria-live="polite" aria-atomic="true"></p>
+    </div>
     <div class="drawer-body">
-      <section class="settings-block" aria-labelledby="surface-connector-title">
-        <h3 id="surface-connector-title">작업 화면 연결</h3>
+      <div id="connector-catalog">
+      <section class="settings-block" data-connector-group aria-labelledby="google-title">
+        <h3 id="google-title">앱과 서비스</h3>
+        <p class="hint">조회한 파일과 일정 정보는 요청을 맡긴 AI에 전달됩니다.</p>
         <div class="service-list">
-          <article class="plugin-card" aria-labelledby="browser-connector-title">
-            <div class="service-row"><span class="service-icon desk-browser-icon" aria-hidden="true"></span><div><h4 id="browser-connector-title">작업실 브라우저</h4><small>전용 브라우저 창에서 웹페이지 열기·조작</small></div><span id="browser-connector-badge" class="badge">확인 중</span></div>
-            <form id="browser-connect-form" class="desk-connect-form" autocomplete="off"><label for="browser-start-url">시작할 웹 주소</label>
-              <input id="browser-start-url" type="url" placeholder="https://example.com" spellcheck="false" inputmode="url"><button type="submit" id="browser-connect" class="secondary">브라우저 열기</button></form>
-            <button type="button" class="quiet" data-desk-mcp="browser" hidden>MCP 설정 복사</button>
-            <p class="feedback" id="browser-connect-note" role="status"></p>
-          </article>
-          <article class="plugin-card" aria-labelledby="mac-connector-title">
-            <div class="service-row"><span class="service-icon desk-mac-icon" aria-hidden="true"></span><div><h4 id="mac-connector-title">Mac 조작</h4><small>선택한 앱 창을 보면서 클릭·입력</small></div><span id="mac-connector-badge" class="badge">확인 중</span></div>
-            <div class="connector-actions" id="mac-permissions" hidden><button class="secondary" type="button" data-mac-permission="screenRecording" hidden>화면 기록 권한 열기</button><button class="secondary" type="button" data-mac-permission="accessibility" hidden>손쉬운 사용 권한 열기</button></div>
-            <div class="connector-actions"><button id="mac-list" class="secondary" type="button">창 선택</button><button id="desk-connector-refresh" class="quiet" type="button">상태 다시 확인</button></div>
-            <form id="mac-connect-form" class="desk-connect-form" hidden><label for="mac-window">작업을 맡길 창</label><select id="mac-window" required></select><button class="secondary" type="submit">이 창 연결</button></form>
-            <button type="button" class="quiet" data-desk-mcp="mac" hidden>MCP 설정 복사</button>
-            <p class="feedback" id="mac-connect-note" role="status"></p>
-          </article>
-        </div>
-      </section>
-      <section class="settings-block" aria-labelledby="google-title">
-        <h3 id="google-title">MCP 플러그인</h3>
-        <p class="hint">사용할 플러그인을 연결하세요. 채팅으로 조회한 파일 이름·링크와 일정 정보는 선택한 AI가 사용합니다.</p>
-        <div class="service-list">
-          <article class="plugin-card" id="canva-card" data-plugin="canva" aria-labelledby="plugin-canva-title">
-            <div class="service-row">
+          <details class="plugin-card" data-connector-terms="캔바 디자인" id="canva-card" data-plugin="canva" aria-labelledby="plugin-canva-title">
+            <summary class="service-row">
               <span class="service-icon canva-symbol" aria-hidden="true">C</span>
-              <div><h4 id="plugin-canva-title">Canva</h4><small>내 디자인 검색 · 디자인 링크 조회</small></div>
-              <span class="badge" id="canva-badge">확인 중</span>
-            </div>
+              <span class="service-copy"><strong id="plugin-canva-title">Canva</strong><small>디자인 검색 · 문구 변경 · 파일 내보내기</small></span>
+              <span class="badge" id="canva-badge">확인 중</span></summary>
+            <div class="service-controls">
+            <p class="hint" id="canva-capabilities">기존 디자인을 찾고, 문구 변경을 미리 확인한 뒤 원본에 적용할 수 있습니다. 내보낸 PDF와 이미지는 대화에서 받습니다. 사용할 수 있는 기능은 연결된 Canva 계정의 권한에 따릅니다.</p>
             <div class="connector-actions">
               <button type="button" class="secondary" id="canva-claude" hidden>Claude의 Canva 연결 사용</button>
               <button type="button" class="secondary" id="canva-start" hidden>Canva 계정으로 연결</button>
+              <button type="button" class="secondary" id="canva-content" hidden>편집·내보내기 권한으로 연결</button>
               <button type="button" class="secondary" id="canva-check" hidden>연결 확인</button>
               <button type="button" class="quiet" id="canva-disconnect" hidden>이 기기에서 연결 해제</button>
               <button type="button" class="quiet" id="canva-retry" hidden>상태 다시 확인</button>
@@ -217,13 +269,14 @@
                 <button type="submit" class="secondary">이 기기에 앱 설정 저장</button>
               </form>
             </details>
-          </article>
-          <article class="plugin-card" data-plugin="drive" aria-labelledby="plugin-drive-title">
-            <div class="service-row">
-              <span class="service-icon drive-symbol" aria-hidden="true"></span>
-              <div><h4 id="plugin-drive-title">Google Drive</h4><small>파일 이름 검색 · 원본 링크 조회</small></div>
-              <span class="badge" id="google-drive-badge">확인 중</span>
             </div>
+          </details>
+          <details class="plugin-card" data-connector-terms="구글 드라이브 자료 문서" data-plugin="drive" aria-labelledby="plugin-drive-title">
+            <summary class="service-row">
+              <span class="service-icon drive-symbol" aria-hidden="true"></span>
+              <span class="service-copy"><strong id="plugin-drive-title">Google Drive</strong><small>파일 이름 검색 · 원본 링크 조회</small></span>
+              <span class="badge" id="google-drive-badge">확인 중</span></summary>
+            <div class="service-controls">
             <div class="connector-actions"><button class="secondary plugin-action" type="button" data-plugin-action="drive" hidden></button></div>
             <button type="button" class="service-prompt" data-google-prompt="drive" hidden>드라이브에서 제안서 찾아줘<span aria-hidden="true">↗</span></button>
             <details class="native-config plugin-config" id="plugin-drive-config" hidden>
@@ -235,13 +288,14 @@
               <button type="button" class="secondary" data-plugin-copy="drive" aria-label="Google Drive MCP 설정 복사">설정 복사</button>
               <p class="feedback" id="plugin-drive-copy-status" role="status"></p>
             </details>
-          </article>
-          <article class="plugin-card" data-plugin="calendar" aria-labelledby="plugin-calendar-title">
-            <div class="service-row">
-              <span class="service-icon calendar-symbol" aria-hidden="true"></span>
-              <div><h4 id="plugin-calendar-title">Google Calendar</h4><small>기본 캘린더의 일정과 시간 조회</small></div>
-              <span class="badge" id="google-calendar-badge">확인 중</span>
             </div>
+          </details>
+          <details class="plugin-card" data-connector-terms="구글 캘린더 스케줄 약속" data-plugin="calendar" aria-labelledby="plugin-calendar-title">
+            <summary class="service-row">
+              <span class="service-icon calendar-symbol" aria-hidden="true"></span>
+              <span class="service-copy"><strong id="plugin-calendar-title">Google Calendar</strong><small>기본 캘린더의 일정과 시간 조회</small></span>
+              <span class="badge" id="google-calendar-badge">확인 중</span></summary>
+            <div class="service-controls">
             <div class="connector-actions"><button class="secondary plugin-action" type="button" data-plugin-action="calendar" hidden></button></div>
             <button type="button" class="service-prompt" data-google-prompt="calendar" hidden>이번 주 내 캘린더 일정 알려줘<span aria-hidden="true">↗</span></button>
             <details class="native-config plugin-config" id="plugin-calendar-config" hidden>
@@ -253,13 +307,14 @@
               <button type="button" class="secondary" data-plugin-copy="calendar" aria-label="Google Calendar MCP 설정 복사">설정 복사</button>
               <p class="feedback" id="plugin-calendar-copy-status" role="status"></p>
             </details>
-          </article>
-          <article class="plugin-card" data-plugin="jooshow" aria-labelledby="plugin-jooshow-title">
-            <div class="service-row">
-              <span class="service-icon guide-symbol" aria-hidden="true">J</span>
-              <div><h4 id="plugin-jooshow-title">joo.show</h4><small>공개 가이드 검색 · 단계별 설명 조회</small></div>
-              <span class="badge" id="jooshow-badge">공개</span>
             </div>
+          </details>
+          <details class="plugin-card" data-connector-terms="주쇼 주쑈 쥬쇼 가이드" data-plugin="jooshow" aria-labelledby="plugin-jooshow-title">
+            <summary class="service-row">
+              <span class="service-icon guide-symbol" aria-hidden="true">J</span>
+              <span class="service-copy"><strong id="plugin-jooshow-title">joo.show</strong><small>공개 가이드 검색 · 단계별 설명 조회</small></span>
+              <span class="badge" id="jooshow-badge">공개</span></summary>
+            <div class="service-controls">
             <div class="connector-actions"><button class="secondary" type="button" id="jooshow-check">연결 확인</button></div>
             <p class="feedback" id="jooshow-feedback" role="status"></p>
             <button type="button" class="service-prompt" data-creative-prompt="jooshow">joo.show에서 Canva 가이드 찾아줘<span aria-hidden="true">↗</span></button>
@@ -269,13 +324,14 @@
               <button type="button" class="secondary" data-plugin-copy="jooshow">설정 복사</button>
               <p class="feedback" id="plugin-jooshow-copy-status" role="status"></p>
             </details>
-          </article>
-          <article class="plugin-card" data-plugin="easycut" aria-labelledby="plugin-easycut-title">
-            <div class="service-row">
-              <span class="service-icon cut-symbol" aria-hidden="true">✂</span>
-              <div><h4 id="plugin-easycut-title">EasyCut</h4><small>타임라인 상태 조회 · 완성 MP4 가져오기</small></div>
-              <span class="badge" id="easycut-badge">확인 중</span>
             </div>
+          </details>
+          <details class="plugin-card" data-connector-terms="이지컷 영상" data-plugin="easycut" aria-labelledby="plugin-easycut-title">
+            <summary class="service-row">
+              <span class="service-icon cut-symbol" aria-hidden="true">✂</span>
+              <span class="service-copy"><strong id="plugin-easycut-title">EasyCut</strong><small>타임라인 상태 조회 · 완성 MP4 가져오기</small></span>
+              <span class="badge" id="easycut-badge">확인 중</span></summary>
+            <div class="service-controls">
             <p class="hint" id="easycut-description"></p>
             <button type="button" class="service-prompt" data-creative-prompt="easycut" hidden>EasyCut 타임라인 상태 알려줘<span aria-hidden="true">↗</span></button>
             <button type="button" class="quiet" id="creative-refresh">설치 상태 다시 확인</button>
@@ -285,8 +341,35 @@
               <button type="button" class="secondary" data-plugin-copy="easycut">설정 복사</button>
               <p class="feedback" id="plugin-easycut-copy-status" role="status"></p>
             </details>
-          </article>
+            </div>
+          </details>
         </div>
+      </section>
+      <section class="settings-block" data-connector-group aria-labelledby="surface-connector-title">
+        <h3 id="surface-connector-title">작업 화면 연결</h3>
+        <div class="service-list">
+          <details class="plugin-card" data-connector-terms="웹 인터넷 크롬 브라우저" aria-labelledby="browser-connector-title">
+            <summary class="service-row"><span class="service-icon desk-browser-icon" aria-hidden="true"></span><span class="service-copy"><strong id="browser-connector-title">작업실 브라우저</strong><small>전용 브라우저 창에서 웹페이지 열기·조작</small></span><span id="browser-connector-badge" class="badge">확인 중</span></summary>
+            <div class="service-controls">
+            <form id="browser-connect-form" class="desk-connect-form" autocomplete="off"><label for="browser-start-url">시작할 웹 주소</label>
+              <input id="browser-start-url" type="url" placeholder="https://example.com" spellcheck="false" inputmode="url"><button type="submit" id="browser-connect" class="secondary">브라우저 열기</button></form>
+            <button type="button" class="quiet" data-desk-mcp="browser" hidden>MCP 설정 복사</button>
+            <p class="feedback" id="browser-connect-note" role="status"></p>
+            </div>
+          </details>
+          <details class="plugin-card" data-connector-terms="맥 컴퓨터 화면" aria-labelledby="mac-connector-title">
+            <summary class="service-row"><span class="service-icon desk-mac-icon" aria-hidden="true"></span><span class="service-copy"><strong id="mac-connector-title">Mac 조작</strong><small>선택한 앱 창을 보면서 클릭·입력</small></span><span id="mac-connector-badge" class="badge">확인 중</span></summary>
+            <div class="service-controls">
+            <div class="connector-actions" id="mac-permissions" hidden><button class="secondary" type="button" data-mac-permission="screenRecording" hidden>화면 기록 권한 열기</button><button class="secondary" type="button" data-mac-permission="accessibility" hidden>손쉬운 사용 권한 열기</button></div>
+            <div class="connector-actions"><button id="mac-list" class="secondary" type="button">창 선택</button><button id="desk-connector-refresh" class="quiet" type="button">상태 다시 확인</button></div>
+            <form id="mac-connect-form" class="desk-connect-form" hidden><label for="mac-window">작업을 맡길 창</label><select id="mac-window" required></select><button class="secondary" type="submit">이 창 연결</button></form>
+            <button type="button" class="quiet" data-desk-mcp="mac" hidden>MCP 설정 복사</button>
+            <p class="feedback" id="mac-connect-note" role="status"></p>
+            </div>
+          </details>
+        </div>
+      </section>
+      </div>
         <p class="feedback" id="google-status" role="status"></p>
         <div id="google-browser-fallback" hidden>
           <p class="hint">일반 브라우저에서 Google 로그인을 계속하세요.</p>
@@ -298,7 +381,6 @@
         </div>
         <button class="secondary" type="button" id="google-retry" hidden>상태 다시 확인</button>
         <button class="quiet" type="button" id="google-open-admin" hidden>관리자 설정 열기</button>
-      </section>
     </div>
   </dialog>
   <dialog id="skills" aria-labelledby="skills-title">
@@ -328,6 +410,13 @@
   <dialog id="settings" aria-labelledby="settings-title">
     <div class="drawer-head"><h2 id="settings-title">설정</h2><button type="button" data-close class="close" aria-label="설정 닫기">×</button></div>
     <div class="drawer-body">
+      <section class="settings-block" id="update-settings" aria-labelledby="update-title">
+        <h3 id="update-title">앱 업데이트</h3>
+        <p class="hint" id="update-current"></p>
+        <p class="feedback" role="status" id="update-status"></p>
+        <div class="update-links" id="update-settings-links"></div>
+        <button type="button" class="secondary" id="update-check">업데이트 확인</button>
+      </section>
       <section class="settings-block" aria-labelledby="memory-title"><h3 id="memory-title">기억할 선호</h3>
         <p class="hint" id="memory-hint">저장한 선호는 요청할 때 선택한 AI에 함께 전달됩니다.</p>
         <form id="memory-form"><label class="sr-only" for="preferences">기억할 선호</label>

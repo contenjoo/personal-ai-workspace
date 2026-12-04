@@ -1,4 +1,6 @@
 import http from 'node:http';
+import manifest from './package.json' with {type:'json'};
+import {createDesktopUpdates} from './desktop-updates.mjs';
 import {desktopTools} from './desktop-tools.mjs';
 import {desktopIdentity,watchDesktopParent} from './desktop-identity.mjs';
 import { createGoogleMcpClient, googleMcpConfig, googleMcpPlugins } from './google-mcp.mjs';
@@ -10,6 +12,7 @@ import { searchPublicSkills as directorySearch } from './skills-discovery.mjs';
 import { createJooShowClient, jooShowMcpConfig } from './jooshow-mcp.mjs';
 import { easyCutStatus, easyCutMcpConfig, openEasyCutArtifact } from './easycut.mjs';
 import {createBrowserService} from './browser-session.mjs';
+import {finishCanvaTask} from './canva-actions.mjs';
 import {createCanvaWorkspace} from './canva-workspace.mjs';
 import {createUsageReport} from './usage-report.mjs';
 import {createMacControl,macRoutes} from './mac-control.mjs';
@@ -17,6 +20,10 @@ import {macMcpConfig} from './mac-mcp.mjs';
 import {handleArtifactPreview} from './artifact-preview.mjs';
 import {browserRoutes} from './surface-routes.mjs';
 import {createSurfaceManager} from './surface-agent.mjs';
+import {startGeminiLogin} from './gemini-login.mjs';
+import {createLocalHistorySources} from './local-history-sources.mjs';
+import {createLocalHistory,importedChat} from './local-history-store.mjs';
+import {createEntrustedJobs} from './entrusted-jobs.mjs';
 import { workRoutes } from './work-api.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +41,9 @@ const assets = new Map([
   ['/markdown.js', ['markdown.js', 'text/javascript']],
   ['/work-view.js', ['work-view.js', 'text/javascript']],
   ['/app.js', ['app.js', 'text/javascript']],
+  ['/update.js', ['update.js', 'text/javascript']],
+  ['/local-history.js', ['local-history.js', 'text/javascript']],
+  ['/entrusted.js', ['entrusted.js', 'text/javascript']],
   ['/canva.js', ['canva.js', 'text/javascript']],
   ['/usage.js', ['usage.js', 'text/javascript']],
   ['/surface.js', ['surface.js', 'text/javascript']],
@@ -65,12 +75,15 @@ const shield = {
   'Cache-Control': 'no-store', 'Cross-Origin-Resource-Policy': 'same-origin',
   'Content-Security-Policy': "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'",
 };
-export function createServer({ providers = getProviders, usageReport = createUsageReport(getConnections), canva = createCanvaWorkspace(), openCanvaBrowser = openGoogleSystemBrowser, run = planTask, runWork = planWork, browser = createBrowserService(), mac = createMacControl(), google = createGoogleConnector(), jooShow = createJooShowClient(), mcpConfigFor = googleMcpConfig, openGoogleBrowser = openGoogleSystemBrowser, skillCatalog = createSkillCatalog(), searchPublicSkills = directorySearch, installSkill = createSkillInstaller() } = {}) {
+export function createServer({ installed=process.env.WORKSPACE_DESKTOP==='1', desktopUpdates=createDesktopUpdates(), openGeminiLogin=startGeminiLogin, localHistorySources = createLocalHistorySources(), entrustedOptions = {}, providers = getProviders, usageReport = createUsageReport(getConnections), canva = createCanvaWorkspace(), openCanvaBrowser = openGoogleSystemBrowser, run = planTask, runWork = planWork, browser = createBrowserService(), mac = createMacControl(), google = createGoogleConnector(), jooShow = createJooShowClient(), mcpConfigFor = googleMcpConfig, openGoogleBrowser = openGoogleSystemBrowser, skillCatalog = createSkillCatalog(), searchPublicSkills = directorySearch, installSkill = createSkillInstaller() } = {}) {
+  const localHistory = createLocalHistory(localHistorySources);
+  const checkUpdates=force=>installed ? desktopUpdates.check({force}) : {state:'unsupported',currentVersion:manifest.version};
   const googleTools = createGoogleMcpClient({status:() => google.status(), configFor:mcpConfigFor});
   const browserRoute=browserRoutes(browser,{json,readObject});
   const macRoute=macRoutes(mac,{json,readObject});
   const surfaces=createSurfaceManager({browser,mac});
   const work = workRoutes({runWork, surfaces, canva, google:googleTools, jooShow, skillCatalog, searchPublicSkills, installSkill, date:localDate, json, readObject});
+  const entrusted=createEntrustedJobs({...entrustedOptions,execute:(...args)=>work.runEntrusted(...args)});
   async function skillList() {
     const skills = await skillCatalog.list();
     return skills.map(({id, label, name, description, source}) => ({id, name:label || name, description, source}));
@@ -88,6 +101,10 @@ export function createServer({ providers = getProviders, usageReport = createUsa
       if (url.origin !== origin) return json(res, 400, {error:'주소를 확인해 주세요.'});
       const path = url.pathname;
       const method = req.method;
+      if (method==='GET' && path==='/api/desktop/updates') {
+        if (req.headers['sec-fetch-site']==='cross-site' || (req.headers.origin && req.headers.origin!==origin)) return json(res,403,{error:'작업실에서 업데이트를 확인해 주세요.'});
+        return json(res,200,await checkUpdates(false));
+      }
       if (method==='GET' && path==='/api/desktop/tools') {
         if (req.headers['sec-fetch-site']==='cross-site') return json(res,403,{error:'작업실에서 확인해 주세요.'});
         return json(res,200,await desktopTools());
@@ -112,6 +129,23 @@ export function createServer({ providers = getProviders, usageReport = createUsa
       if (await handleArtifactPreview(req,res,path)) return;
       if (await browserRoute(req,res,path,origin) || await macRoute(req,res,path,origin)) return;
       if (await work(req, res, path, origin)) return;
+      if (method==='GET' && (path==='/api/local-history' || path.startsWith('/api/local-history/chat/'))) {
+        if (req.headers['sec-fetch-site']==='cross-site' || (req.headers.origin && req.headers.origin!==origin)) {
+          return json(res,403,{error:'로컬 작업실에서 대화 기록을 열어 주세요.'});
+        }
+        if (path==='/api/local-history') {
+          const provider=url.searchParams.get('provider') || 'codex';
+          const query=url.searchParams.get('q') || '';
+          const offset=Number(url.searchParams.get('offset') ?? 0), limit=Number(url.searchParams.get('limit') ?? 25);
+          if (!['codex','claude','gemini'].includes(provider) || query.length>240 || !Number.isSafeInteger(offset) || offset<0 ||
+              !Number.isSafeInteger(limit) || limit<1 || limit>100) throw new InputError('대화 목록의 검색 조건을 확인해 주세요.');
+          return json(res,200,await localHistory.list({provider,query,offset,limit}));
+        }
+        const taskId=path.slice('/api/local-history/chat/'.length);
+        const chat=/^[a-f0-9-]{36}$/i.test(taskId) && importedChat(taskId);
+        return chat ? json(res,200,chat) : json(res,404,{error:'가져온 대화를 찾을 수 없습니다.'});
+      }
+      if (method==='GET' && path==='/api/entrusted') return json(res,200,{jobs:entrusted.list()});
       if (method === 'GET' && path === '/api/skills') return json(res,200,{skills:await skillList()});
       if (method === 'GET' && ['/api/usage','/api/connectors/canva'].includes(path)) {
         if (req.headers['sec-fetch-site']==='cross-site') return json(res,403,{error:'작업실에서 열어 주세요.'});
@@ -188,6 +222,20 @@ export function createServer({ providers = getProviders, usageReport = createUsa
         return json(res,403,{error:'대화 화면에서 요청해 주세요.'});
       }
       const body = await readObject(req);
+      if (method==='POST' && path==='/api/desktop/updates/check') return json(res,200,await checkUpdates(true));
+      if (method==='POST' && path==='/api/auth/gemini/start') return json(res,200,await openGeminiLogin());
+      if (method==='POST' && path==='/api/local-history/import') {
+        const result=await localHistory.importChat(body.id);
+        return json(res,result.imported ? 201 : 200,result);
+      }
+      if (method==='POST' && path==='/api/entrusted') return json(res,202,await entrusted.submit(body));
+      if (method==='POST' && path==='/api/entrusted/folder') return json(res,200,{folder:await entrusted.choose()});
+      const jobAction=path.match(/^\/api\/entrusted\/([a-f0-9-]{36})\/(pause|resume|cancel|retry|run)$/i);
+      if (method==='POST' && jobAction) return json(res,200,{job:entrusted.command(jobAction[1],jobAction[2])});
+      const draftRoute = path.match(/^\/api\/tasks\/([a-f\d-]{36})\/canva$/i);
+      if (method === 'POST' && draftRoute) {
+        return json(res,200,{task:await finishCanvaTask(draftRoute[1],body.action,canva)});
+      }
       if (method === 'POST' && path.startsWith('/api/connectors/canva/')) {
         switch (path.slice('/api/connectors/canva/'.length)) {
           case 'configure': canva.configure(body); break;
@@ -195,7 +243,7 @@ export function createServer({ providers = getProviders, usageReport = createUsa
           case 'disconnect': canva.disconnect(); break;
           case 'check': return json(res,200,{toolsCount:(await canva.listTools()).length});
           case 'start': {
-            const {authorizationUrl}=canva.begin({origin});
+            const {authorizationUrl}=canva.begin({origin,content:body.content===true});
             const target=new URL(authorizationUrl);
             if (target.origin!=='https://www.canva.com' || target.pathname!=='/api/oauth/authorize' ||
                 target.username || target.password || target.searchParams.get('redirect_uri')!==origin+'/auth/canva/callback') {
@@ -235,7 +283,7 @@ export function createServer({ providers = getProviders, usageReport = createUsa
       if (method === 'POST' && path === '/api/auth/chatgpt/disconnect') return json(res,200,await disconnect());
       if (method !== 'POST' || path !== '/api/tasks') return json(res,404,{error:'경로를 찾을 수 없습니다.'});
       const request = stringField(body.request,8000,'요청');
-      if (!['codex','chatgpt','claude'].includes(body.provider)) throw new InputError('사용할 AI를 선택해 주세요.');
+      if (!['codex','chatgpt','claude','gemini'].includes(body.provider)) throw new InputError('사용할 AI를 선택해 주세요.');
       if (busy) return json(res,409,{error:'진행 중인 작업이 끝난 뒤 다시 맡겨 주세요.'});
       busy = true;
       try {
@@ -252,7 +300,8 @@ export function createServer({ providers = getProviders, usageReport = createUsa
       json(res,error instanceof InputError ? 400 : 500,{error:error instanceof InputError ? error.message : '로컬 작업을 마치지 못했습니다. 잠시 후 다시 시도해 주세요.'});
     }
   });
-  server.on('close',()=>{void browser.closeAll().catch(()=>{});});
+  server.on('listening',()=>entrusted.start());
+  server.on('close',()=>{entrusted.stop();void browser.closeAll().catch(()=>{});});
   server.requestTimeout = 160000;
   return server;
 }

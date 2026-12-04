@@ -32,6 +32,7 @@ async function getKey(path) {
 
 export async function desktopIdentity(challenge,home=process.env.GYEOT_HOME || join(homedir(),'.gyeot')) {
   const identity={app:manifest.name,protocol:1,version:manifest.version};
+  if (process.env.WORKSPACE_BACKGROUND_INSTANCE) identity.instance=process.env.WORKSPACE_BACKGROUND_INSTANCE;
   if (challenge==null) return identity;
   if (!challengeFormat.test(challenge)) return null;
   const key=await getKey(join(home,'desktop-identity.key'));

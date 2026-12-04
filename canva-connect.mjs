@@ -11,6 +11,7 @@ export const canvaMcpResource = 'https://api.canva.com/connect/v1/mcp';
 const authorizeUrl = 'https://www.canva.com/api/oauth/authorize';
 const tokenUrl = 'https://api.canva.com/auth/v1/oauth/token';
 const requiredScopes = ['design:meta:read'];
+const contentScopes = ['design:content:read', 'design:content:write'];
 const reconnect = '커넥트에서 Canva 계정을 다시 연결해 주세요.';
 
 function callbackUrl(origin) {
@@ -60,7 +61,9 @@ export function createCanvaConnector({
   }
   function status() {
     const {configured, managed, grant} = read();
-    return {configured, managed, connected:Boolean(grant && (grant.refreshToken || grant.expiresAt > now()))};
+    const connected = Boolean(grant && (grant.refreshToken || grant.expiresAt > now()));
+    const contentAuthorized = connected && contentScopes.every(scope => grant.scopes?.includes(scope));
+    return {configured, managed, connected, contentAuthorized};
   }
   function configure({clientId, clientSecret} = {}) {
     const current = read();
@@ -78,19 +81,20 @@ export function createCanvaConnector({
     db().exec('UPDATE canva SET version=version+1, grant_id=NULL, grant_data=NULL, refresh_owner=NULL, refresh_until=NULL WHERE id=1');
     return status();
   }
-  function begin({origin}) {
+  function begin({origin, content = false}) {
     const redirect = callbackUrl(origin);
     const {client, configured} = read();
     if (!configured) throw new InputError('먼저 작업실용 Canva 앱의 클라이언트 ID와 시크릿을 설정해 주세요.');
     const state = randomBytes(32).toString('base64url');
     const verifier = randomBytes(48).toString('base64url');
     const {version} = db().prepare('UPDATE canva SET version=version+1 WHERE id=1 RETURNING version').get();
-    pending = {state, redirect, verifier, clientId:client.clientId, expires:now()+10*60_000, version};
+    const scopes = content === true ? [...requiredScopes, ...contentScopes] : requiredScopes;
+    pending = {state, redirect, verifier, scopes, clientId:client.clientId, expires:now()+10*60_000, version};
     const url = new URL(authorizeUrl);
     url.search = new URLSearchParams({
       response_type:'code', client_id:client.clientId, redirect_uri:redirect, state,
       code_challenge:createHash('sha256').update(verifier).digest('base64url'), code_challenge_method:'S256',
-      resource:canvaMcpResource, scope:requiredScopes.join(' '),
+      resource:canvaMcpResource, scope:scopes.join(' '),
     }).toString();
     return {authorizationUrl:url.href};
   }
@@ -118,12 +122,17 @@ export function createCanvaConnector({
     }
     return result;
   }
-  function asGrant(clientId, data, prior) {
-    if (data.scope !== undefined && (typeof data.scope !== 'string' ||
-        !requiredScopes.every(scope=>data.scope.split(/\s+/).includes(scope)))) {
+  function asGrant(clientId, data, requestedScopes, prior) {
+    // An omitted scope on exchange means the requested scope; on refresh it means the previous grant.
+    const scopes = data.scope === undefined ? (prior?.scopes ?? requestedScopes) :
+      typeof data.scope === 'string' ? data.scope.split(/\s+/).filter(Boolean) : [];
+    if (!requiredScopes.every(scope => scopes.includes(scope))) {
       throw new InputError('Canva 디자인 조회 권한이 필요합니다. '+reconnect);
     }
-    return {clientId, accessToken:data.access_token, refreshToken:data.refresh_token || prior?.refreshToken || '',
+    if (!requestedScopes.every(scope => scopes.includes(scope))) {
+      throw new InputError('Canva 디자인 편집·내보내기 권한을 모두 승인해 주세요.');
+    }
+    return {clientId, scopes, accessToken:data.access_token, refreshToken:data.refresh_token || prior?.refreshToken || '',
       expiresAt:now()+Number(data.expires_in)*1000};
   }
   async function complete({origin, state, code, error}) {
@@ -136,7 +145,7 @@ export function createCanvaConnector({
     pending = undefined;
     if (error || typeof code !== 'string' || !code || code.length > 8192) throw new InputError('Canva 인증이 취소되었거나 코드를 받지 못했습니다.');
     const data = await tokenRequest(client, {grant_type:'authorization_code', code, redirect_uri:flow.redirect, code_verifier:flow.verifier});
-    const grant = asGrant(client.clientId, data);
+    const grant = asGrant(client.clientId, data, flow.scopes);
     const success = db().prepare('UPDATE canva SET grant_id=?, grant_data=?, refresh_owner=NULL, refresh_until=NULL' +
       ' WHERE id=1 AND version=?').run(randomUUID(), JSON.stringify(grant), flow.version);
     if (!success.changes) throw new InputError('Canva 연결 설정이 변경되었습니다. '+reconnect);
@@ -161,7 +170,7 @@ export function createCanvaConnector({
       if (!claimed.changes) { await delay(75); continue; }
       try {
         const data = await tokenRequest(client, {grant_type:'refresh_token', refresh_token:grant.refreshToken}, owner);
-        const updated = asGrant(client.clientId, data, grant);
+        const updated = asGrant(client.clientId, data, requiredScopes, grant);
         const saved = db().prepare('UPDATE canva SET grant_data=?, refresh_owner=NULL, refresh_until=NULL' +
           ' WHERE id=1 AND grant_id=? AND refresh_owner=?').run(JSON.stringify(updated), grantId, owner);
         if (!saved.changes) throw new InputError('Canva 계정 연결이 변경되었습니다. '+reconnect);

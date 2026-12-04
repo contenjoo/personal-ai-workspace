@@ -73,8 +73,8 @@ private final class WorkspaceApp: NSObject, NSApplicationDelegate, WKNavigationD
     private var web: WKWebView?
     private var origin: URL?
     private var child: Process?
-    private var input: Pipe?
-    private var lineBuffer = Data()
+    private var loginItem: NSMenuItem?
+    private var loginIssue: String?
     private var generation = 0
     private var quitting = false
     private var refreshOnActivation = false
@@ -87,6 +87,7 @@ private final class WorkspaceApp: NSObject, NSApplicationDelegate, WKNavigationD
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        configureLogin()
         setupMenu()
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -125,7 +126,18 @@ private final class WorkspaceApp: NSObject, NSApplicationDelegate, WKNavigationD
         let appItem = NSMenuItem()
         menu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "\(appName) 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        if loginPlist != nil {
+            let toggle = NSMenuItem(title: "로그인할 때 맡긴 일 재개", action: #selector(toggleLogin), keyEquivalent: "")
+            toggle.target = self
+            toggle.state = loginEnabled && loginIssue == nil ? .on : .off
+            appMenu.addItem(toggle)
+            loginItem = toggle
+        }
+        let stop = NSMenuItem(title: "작업실과 백그라운드 실행기 종료", action: #selector(stopWorkerAndQuit), keyEquivalent: "")
+        stop.target = self
+        appMenu.addItem(stop)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "작업실 창 종료 (맡긴 일 계속)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         let edit = NSMenuItem(title: "편집", action: nil, keyEquivalent: "")
         menu.addItem(edit)
@@ -151,15 +163,12 @@ private final class WorkspaceApp: NSObject, NSApplicationDelegate, WKNavigationD
         loopbackMonitor = nil
         stopChild()
         showStatus("작업실을 여는 중…", retry: false)
-        launch(port: preferredPort, generation: generation)
+        launch(generation: generation)
     }
 
     private func stopChild() {
         guard let process = child else { return }
         child = nil
-        (process.standardOutput as? Pipe)?.fileHandleForReading.readabilityHandler = nil
-        try? input?.fileHandleForWriting.close()
-        input = nil
         if process.isRunning { process.terminate() }
     }
 
@@ -185,85 +194,116 @@ private final class WorkspaceApp: NSObject, NSApplicationDelegate, WKNavigationD
         window.contentView = content
     }
 
-    private func launch(port: Int, generation ticket: Int) {
-        guard let resources = Bundle.main.resourceURL else { return showStatus("앱 리소스를 찾을 수 없습니다.", retry: true) }
-        let workspace = resources.appendingPathComponent("workspace", isDirectory: true)
-        let runtime = resources.appendingPathComponent("runtime/bin", isDirectory: true)
-        let process = Process()
-        process.executableURL = runtime.appendingPathComponent("node")
-        process.arguments = [workspace.appendingPathComponent("server.mjs").path]
-        process.currentDirectoryURL = workspace
-        var environment = env
+    private var runtime: URL { Bundle.main.resourceURL!.appendingPathComponent("runtime/bin") }
+    private var workspace: URL { Bundle.main.resourceURL!.appendingPathComponent("workspace") }
+    private var searchPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let search = [runtime.path, home + "/.local/bin", home + "/.npm-global/bin", "/opt/homebrew/opt/ffmpeg-full/bin",
                       "/usr/local/opt/ffmpeg-full/bin", "/opt/homebrew/bin", "/usr/local/bin", home + "/.volta/bin",
                       home + "/Library/pnpm", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         var seen = Set<String>()
-        environment["PATH"] = (search + (env["PATH"] ?? "").components(separatedBy: ":"))
+        return (search + (env["PATH"] ?? "").components(separatedBy: ":"))
             .filter { $0.hasPrefix("/") && seen.insert($0).inserted }.joined(separator: ":")
-        environment["WORKSPACE_DESKTOP"] = "1"
-        environment["WORKSPACE_DESKTOP_LAUNCH"] = "1"
-        environment["WORKSPACE_DESKTOP_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
-        environment["GYEOT_PORT"] = String(port)
-        for key in ["NODE_OPTIONS", "NODE_PATH", "NODE_INSPECT_RESUME_ON_START"] { environment.removeValue(forKey: key) }
-        process.environment = environment
-        let pipe = Pipe(), incoming = Pipe()
-        process.standardOutput = pipe
-        process.standardInput = incoming
-        process.standardError = FileHandle.nullDevice
-        lineBuffer.removeAll()
-        pipe.fileHandleForReading.readabilityHandler = { [weak self, weak process] handle in
-            let bytes = handle.availableData
-            if bytes.isEmpty { handle.readabilityHandler = nil; return }
-            DispatchQueue.main.async {
-                guard let self, let process, self.child === process, self.generation == ticket, self.origin == nil else { return }
-                self.lineBuffer.append(bytes)
-                if self.lineBuffer.count > 65536 {
-                    self.stopChild()
-                    self.showStatus("작업실 실행 응답을 확인할 수 없습니다.", retry: true)
-                    return
+    }
+
+    private var loginPlist: URL? {
+        // A DMG mount, a disposable profile or a development build must never become the login item.
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let parent = Bundle.main.bundleURL.deletingLastPathComponent().standardizedFileURL.path
+        guard env["GYEOT_HOME"] == nil && env["GYEOT_PORT"] == nil,
+              parent == "/Applications" || parent == home.appendingPathComponent("Applications").path else { return nil }
+        return home.appendingPathComponent("Library/LaunchAgents/kr.learntoday.personalworkspace.worker.plist")
+    }
+
+    private var loginEnabled: Bool { UserDefaults.standard.object(forKey: "workspaceResumeAtLogin") as? Bool ?? true }
+
+    private func configureLogin() {
+        guard let path = loginPlist else { return }
+        do {
+            if loginEnabled {
+                let args = [runtime.appendingPathComponent("node").path, workspace.appendingPathComponent("desktop-worker.mjs").path, "run"]
+                let job: [String: Any] = ["Label": "kr.learntoday.personalworkspace.worker", "ProgramArguments": args,
+                    "WorkingDirectory": workspace.path, "EnvironmentVariables": ["PATH": searchPath],
+                    "LimitLoadToSessionType": "Aqua", "RunAtLoad": true, "KeepAlive": ["SuccessfulExit": false],
+                    "ThrottleInterval": 10]
+                let data = try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0)
+                if (try? Data(contentsOf: path)) != data {
+                    try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try data.write(to: path, options: .atomic)
                 }
-                while let newline = self.lineBuffer.firstIndex(of: 10) {
-                    let line = String(decoding: self.lineBuffer[..<newline], as: UTF8.self)
-                    self.lineBuffer.removeSubrange(...newline)
-                    let words = line.split(separator: " ")
-                    guard words.count == 2, words[0] == "WORKSPACE_READY", let bound = Int(words[1]),
-                          (1...65535).contains(bound), (port == 0 || bound == port), process.isRunning else { continue }
-                    self.showWorkspace(localURL(bound), borrowed: false)
-                    return
-                }
+            } else if FileManager.default.fileExists(atPath: path.path) {
+                try FileManager.default.removeItem(at: path)
             }
-        }
-        process.terminationHandler = { [weak self] ended in
-            DispatchQueue.main.async {
-                guard let self, self.child === ended, self.generation == ticket, !self.quitting else { return }
-                pipe.fileHandleForReading.readabilityHandler = nil
-                self.child = nil
-                try? self.input?.fileHandleForWriting.close()
-                self.input = nil
-                if ended.terminationStatus == 98 && port != 0 { self.reuseOrFallback(port: port, ticket: ticket) }
-                else { self.showStatus("작업실 서버가 종료됐습니다. 다시 열어 주세요.", retry: true) }
-            }
-        }
-        child = process
-        input = incoming
-        do { try process.run() }
-        catch { stopChild(); showStatus("앱에 포함된 실행 파일을 시작하지 못했습니다. 설치 파일에서 앱을 다시 복사해 주세요.", retry: true); return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self, weak process] in
-            guard let self, self.generation == ticket, let process, self.child === process, self.origin == nil else { return }
-            self.stopChild()
-            self.showStatus("작업실 시작이 지연됐습니다. 다시 열어 주세요.", retry: true)
+            loginIssue = nil
+        } catch { loginIssue = "로그인 자동 시작 설정을 저장하지 못했습니다." }
+    }
+
+    @objc private func toggleLogin() {
+        UserDefaults.standard.set(!loginEnabled, forKey: "workspaceResumeAtLogin")
+        configureLogin()
+        loginItem?.state = loginEnabled && loginIssue == nil ? .on : .off
+        if let issue = loginIssue {
+            let alert = NSAlert()
+            alert.messageText = issue
+            alert.beginSheetModal(for: window)
         }
     }
 
-    private func reuseOrFallback(port: Int, ticket: Int) {
-        let candidate = localURL(port)
-        Task { @MainActor in
-            let verified = await identityMatches(candidate)
-            guard generation == ticket, !quitting else { return }
-            if verified { showWorkspace(candidate, borrowed: true) }
-            else { launch(port: 0, generation: ticket) }
+    private func workerCommand(_ mode: String) -> Process {
+        let process = Process()
+        process.executableURL = runtime.appendingPathComponent("node")
+        process.arguments = [workspace.appendingPathComponent("desktop-worker.mjs").path, mode]
+        process.currentDirectoryURL = workspace
+        var environment = env
+        environment["PATH"] = searchPath
+        environment["WORKSPACE_DESKTOP"] = "1"
+        environment["GYEOT_PORT"] = String(preferredPort)
+        for key in ["NODE_OPTIONS", "NODE_PATH", "NODE_INSPECT_RESUME_ON_START", "WORKSPACE_DESKTOP_PARENT_PID"] {
+            environment.removeValue(forKey: key)
         }
+        process.environment = environment
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        return process
+    }
+
+    @objc private func stopWorkerAndQuit() {
+        let process = workerCommand("stop")
+        process.standardOutput = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            if process.terminationStatus == 0 { NSApp.terminate(nil); return }
+        } catch {}
+        showStatus("실행기 종료를 확인할 수 없습니다.", retry: true)
+    }
+
+    private func launch(generation ticket: Int) {
+        let process = workerCommand("ensure"), out = Pipe()
+        process.standardOutput = out
+        process.terminationHandler = { [weak self] ended in
+            let bytes = out.fileHandleForReading.readDataToEndOfFile()
+            let words = String(decoding: bytes.prefix(512), as: UTF8.self).split(whereSeparator: { $0.isWhitespace })
+            DispatchQueue.main.async {
+                guard let self, self.child === ended, self.generation == ticket, !self.quitting else { return }
+                self.child = nil
+                guard ended.terminationStatus == 0, words.count == 2, words[0] == "WORKSPACE_READY",
+                      let port = Int(words[1]), (1...65535).contains(port) else {
+                    self.showStatus("백그라운드 실행기를 시작하지 못했습니다. 다시 열어 주세요.", retry: true)
+                    return
+                }
+                let candidate = localURL(port)
+                Task { @MainActor in
+                    let verified = await identityMatches(candidate)
+                    guard self.generation == ticket, !self.quitting else { return }
+                    if verified { self.showWorkspace(candidate, borrowed: true) }
+                    else { self.showStatus("내 작업실 실행기 연결을 확인할 수 없습니다.", retry: true) }
+                }
+            }
+        }
+        child = process
+        do { try process.run() }
+        catch { stopChild(); showStatus("작업실에 포함된 실행 파일을 열 수 없습니다.", retry: true) }
     }
 
     private func showWorkspace(_ url: URL, borrowed: Bool) {
@@ -274,6 +314,7 @@ private final class WorkspaceApp: NSObject, NSApplicationDelegate, WKNavigationD
         view.allowsBackForwardNavigationGestures = true
         web = view
         window.subtitle = preferredPort > 0 && url.port != preferredPort ? "로컬 연결 · 포트 \(url.port ?? 0)" : ""
+        if let issue = loginIssue { window.subtitle = issue }
         window.contentView = view
         window.makeFirstResponder(view)
         view.load(URLRequest(url: url))

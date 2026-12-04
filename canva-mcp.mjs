@@ -1,3 +1,4 @@
+import {createCanvaEditing} from './canva-edit-tools.mjs';
 import {Client, StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
 import {InputError} from './store.mjs';
 
@@ -26,7 +27,7 @@ function design(item) {
 }
 
 function toolData(reply) {
-  if (reply.isError) throw new InputError('Canva가 이 조회를 완료하지 못했습니다. 디자인 주소와 내 계정의 열람 권한을 확인해 주세요.');
+  if (reply.isError) throw new InputError('Canva가 작업을 완료하지 못했습니다. 디자인 주소와 계정의 사용 권한을 확인해 주세요.');
   if (reply.structuredContent && typeof reply.structuredContent==='object') return reply.structuredContent;
   for (const part of reply.content || []) {
     if (part.type!=='text') continue;
@@ -69,7 +70,7 @@ export function createCanvaMcpClient({accessToken,fetchImpl=fetch}) {
       requestInit:{headers:{Authorization:'Bearer '+token},redirect:'error'},
       fetch:async(url,init)=>{
         if (new URL(url).href!==canvaMcpUrl) throw new Error('Unexpected MCP endpoint');
-        const signals=[AbortSignal.timeout(20000),init?.signal].filter(Boolean);
+        const signals=[AbortSignal.timeout(120000),init?.signal].filter(Boolean);
         const response=await fetchImpl(url,{...init,redirect:'error',signal:AbortSignal.any(signals)});
         if (init?.method==='POST' && [401,403].includes(response.status)) {
           authError=new CanvaAuthError(response.status);
@@ -88,12 +89,12 @@ export function createCanvaMcpClient({accessToken,fetchImpl=fetch}) {
         const properties=tool.inputSchema?.properties || {};
         const fields=Object.fromEntries(Object.entries(args).filter(([key])=>Object.hasOwn(properties,key)));
         if (Object.hasOwn(properties,'user_intent')) fields.user_intent=intent;
-        if (Object.keys(args).some(key=>['query','design_id','shortlink_id','filter'].includes(key) && !Object.hasOwn(fields,key))
+        if (Object.keys(args).some(key=>['query','design_id','shortlink_id','filter','open_transaction','transaction_id','operations','finalize','page_index','format','pages'].includes(key) && !Object.hasOwn(fields,key))
           || args.ownership && args.ownership!=='any' && !Object.hasOwn(fields,'ownership')
           || (tool.inputSchema?.required || []).some(key=>!Object.hasOwn(fields,key))) {
-          throw new InputError('Canva 조회 도구의 입력 형식이 달라졌습니다. 커넥트에서 도구를 다시 확인해 주세요.');
+          throw new InputError('Canva 도구의 입력 형식이 달라졌습니다. 커넥트에서 도구를 다시 확인해 주세요.');
         }
-        return toolData(await client.callTool({name,arguments:fields},{timeout:25000,toolDefinition:tool}));
+        return toolData(await client.callTool({name,arguments:fields},{timeout:name==='export-design'?120000:35000,toolDefinition:tool}));
       }
       return await work(tools,call);
     } catch(error) {
@@ -106,11 +107,11 @@ export function createCanvaMcpClient({accessToken,fetchImpl=fetch}) {
       await client.close().catch(()=>{});
     }
   }
-  return createCanvaReadOperations(async work=>{
+  return createCanvaReadOperations(async(work,{retryAuth=true}={})=>{
     const token=await accessToken();
     try {return await session(token,work);}
     catch(error) {
-      if (!(error instanceof CanvaAuthError) || error.status!==401) throw error;
+      if (!retryAuth || !(error instanceof CanvaAuthError) || error.status!==401) throw error;
       const refreshed=await accessToken({rejectedToken:token});
       return session(refreshed,work);
     }
@@ -119,6 +120,7 @@ export function createCanvaMcpClient({accessToken,fetchImpl=fetch}) {
 
 export function createCanvaReadOperations(session) {
   return {
+    ...createCanvaEditing(session),
     listTools:()=>session(tools=>tools.map(tool=>tool.name)),
     search(query='',{limit=10,ownership='any'}={}) {
       if (typeof query!=='string' || query.length>255 || !Number.isInteger(limit) || limit<1 || limit>30

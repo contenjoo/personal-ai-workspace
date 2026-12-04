@@ -8,7 +8,9 @@ import {InputError} from './store.mjs';
 import {cliEnvironment,spawnProviderCli} from './cli-process.mjs';
 
 const serverName='claude.ai Canva';
-const permitted=['search-designs','read-design','get-design','resolve-shortlink'];
+const readTools=['search-designs','read-design','get-design','resolve-shortlink','get-export-formats','export-design'];
+const editTools=['edit-design','start-editing-transaction','perform-editing-operations','commit-editing-transaction','cancel-editing-transaction'];
+const permitted=[...readTools,...editTools];
 const qualified=name=>'mcp__claude_ai_Canva__'+name;
 const unavailable=()=>new InputError('Claude Code에서 Canva를 연결하고 커넥트에서 다시 확인해 주세요.');
 const maxLine=12*1024*1024;
@@ -35,20 +37,20 @@ async function withClaudeControl(work,spawn) {
     if(event.type==='control_request') {
       // The bridge never grants another tool, prompts for credentials or executes a host hook.
       child.stdin.write(JSON.stringify({type:'control_response',response:{subtype:'error',
-        request_id:event.request_id,error:'이 연결은 Canva 디자인 조회만 지원합니다.'}})+'\n');
+        request_id:event.request_id,error:'Canva 추가 권한을 자동으로 승인할 수 없습니다.'}})+'\n');
     }
     if(event.type!=='control_response' || !waiter || event.response?.request_id!==waiter.id) return;
     const pending=waiter;
     waiter=undefined;
     if(event.response.subtype==='success') pending.resolve(event.response.response || {});
-    else pending.reject(new InputError('Claude의 Canva 조회가 허용되지 않았습니다. 계정 연결과 디자인 열람 권한을 확인해 주세요.'));
+    else pending.reject(new InputError('Claude의 Canva 작업이 허용되지 않았습니다. 계정 연결과 디자인 사용 권한을 확인해 주세요.'));
   }
   async function request(payload) {
     if(failure) throw failure;
     const id=randomUUID();
     const waiting=Promise.withResolvers();
     waiter={id,...waiting};
-    const timer=setTimeout(()=>fail(new InputError('Claude의 Canva 연결 응답 시간이 초과됐습니다. 다시 시도해 주세요.')),25_000);
+    const timer=setTimeout(()=>fail(new InputError('Claude의 Canva 연결 응답 시간이 초과됐습니다. 다시 시도해 주세요.')),payload.tool===qualified('export-design')?120_000:35_000);
     try {
       child.stdin.write(JSON.stringify({type:'control_request',request_id:id,request:payload})+'\n');
       return await waiting.promise;
@@ -86,8 +88,8 @@ async function withClaudeControl(work,spawn) {
       await delay(300);
     } while(Date.now()<end);
     if(server?.status!=='connected') throw unavailable();
-    const tools=(server.tools || []).filter(tool=>permitted.includes(tool.name) && tool.annotations?.readOnly===true)
-      .map(({name})=>({name}));
+    const tools=(server.tools || []).filter(tool=>readTools.includes(tool.name) && tool.annotations?.readOnly===true ||
+      editTools.includes(tool.name) && tool.annotations?.destructive===true && tool.annotations?.readOnly!==true);
     if(!tools.some(t=>t.name==='search-designs')) throw unavailable();
     return await work(tools,async(name,arguments_,intent)=>{
       if(!tools.some(t=>t.name===name)) throw unavailable();

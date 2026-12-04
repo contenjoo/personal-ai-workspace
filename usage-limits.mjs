@@ -1,5 +1,6 @@
 import {createInterface} from 'node:readline';
 import {tmpdir} from 'node:os';
+import {readGeminiUsage} from './gemini-provider.mjs';
 import {cliEnvironment,runCli,spawnProviderCli} from './cli-process.mjs';
 
 const manageUrls={
@@ -113,9 +114,30 @@ export function claudeWindows(rows) {
   return windows;
 }
 
+export function geminiWindows(groups) {
+  const windows=[];
+  for (const group of Array.isArray(groups) ? groups : []) {
+    for (const bucket of Array.isArray(group?.buckets) ? group.buckets : []) {
+      if (!/^gemini-/.test(bucket?.id || '')) continue;
+      const fraction=bucket.remaining_fraction;
+      if (!Number.isFinite(fraction) || fraction<0 || fraction>1) continue;
+      const label={weekly:'주간', '5h':'5시간', daily:'일간'}[bucket.window] || 'Gemini';
+      const resetsAt=typeof bucket.reset_time==='string' && dateIso(bucket.reset_time);
+      windows.push({label,usedPercent:Math.round((1-fraction)*100),...(resetsAt?{resetsAt}:{})});
+    }
+  }
+  return windows;
+}
+
 export async function readQuota(providerId) {
   const manageUrl=manageUrls[providerId];
   if (providerId==='chatgpt') return {windows:[],manageUrl,detail:'ChatGPT 직접 연결의 구독 한도는 계정 설정에서 확인할 수 있습니다.'};
+  if (providerId==='gemini') {
+    try {
+      const windows=geminiWindows(await readGeminiUsage());
+      return {windows,...(!windows.length?{detail:'Google에서 이 계정의 Gemini 사용 한도 수치를 제공하지 않았습니다.'}:{})};
+    } catch {return {windows:[],detail:'Google 사용 한도를 읽지 못했습니다. 연결 상태를 확인해 주세요.'};}
+  }
   if (!['claude','codex'].includes(providerId)) return {windows:[],detail:'사용 한도를 제공하지 않는 연결입니다.'};
   try {
     let windows;

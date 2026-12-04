@@ -1,9 +1,9 @@
 import { renderTsxVideo, parseVideoTsx } from './video-render.mjs';
 import { getJooShowImages } from './jooshow-mcp.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
-import { mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +30,7 @@ const mimeTypes = new Map([
   ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
   ['.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
   ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  ['.pdf','application/pdf'], ['.png','image/png'], ['.jpg','image/jpeg'], ['.gif','image/gif'],
   ['.mp4', 'video/mp4'], ['.csv', 'text/csv; charset=utf-8'], ['.json', 'application/json'],
 ]);
 const safeMarkdown = 'markdown-raw_html-raw_tex-raw_attribute-yaml_metadata_block';
@@ -44,6 +45,7 @@ export function cleanName(value) {
 function kindOf(name) {
   const ext = extname(name).toLowerCase();
   if (demuxers.has(ext)) return 'video';
+  if (['.png','.jpg','.gif'].includes(ext)) return 'image';
   if (ext === '.xlsx') return 'data';
   if (['.docx','.pptx','.pdf'].includes(ext)) return 'document';
   if (['Dockerfile', 'Makefile', 'README', 'LICENSE', '.gitignore'].includes(name)) return 'text';
@@ -59,9 +61,9 @@ async function makeEntry(role, name) {
   await mkdir(dir, { mode: 0o700 });
   return { dir, file: join(dir, 'payload'), meta: { id, name, kind: kindOf(name) } };
 }
-async function finishEntry(entry) {
+async function finishEntry(entry, flush=false) {
   const meta = { ...entry.meta, size: (await stat(entry.file)).size };
-  await writeFile(join(entry.dir, 'meta.json'), JSON.stringify(meta), { flag: 'wx', mode: 0o600 });
+  await writeFile(join(entry.dir, 'meta.json'), JSON.stringify(meta), { flag: 'wx', mode: 0o600, flush });
   return meta;
 }
 async function findEntry(id, roles) {
@@ -79,7 +81,7 @@ async function findEntry(id, roles) {
 export async function findArtifact(id) {
   return findEntry(id,['artifacts']);
 }
-export async function saveUpload(req, filename) {
+export async function saveUpload(req, filename, {durable=false}={}) {
   const name = cleanName(filename);
   if (Number(req.headers?.['content-length']) > MAX_UPLOAD_BYTES) {
     req.resume?.();
@@ -89,6 +91,7 @@ export async function saveUpload(req, filename) {
   try {
     const handle = await open(entry.file, 'wx', 0o600);
     let total = 0;
+    const hash=createHash('sha256');
     try {
       const reader = req.iterator ? req.iterator({ destroyOnReturn: false }) : req;
       for await (const chunk of reader) {
@@ -99,13 +102,111 @@ export async function saveUpload(req, filename) {
           throw new InputError('첨부 파일은 하나에 300 MiB까지 올릴 수 있습니다.');
         }
         await handle.writeFile(bytes);
+        hash.update(bytes);
       }
+      if (durable) await handle.sync();
     } finally { await handle.close(); }
-    return await finishEntry(entry);
+    entry.meta.sha256=hash.digest('hex');
+    const meta=await finishEntry(entry,durable);
+    if (durable && process.platform!=='win32') {
+      await syncPath(entry.dir);
+      await syncPath(location('uploads'));
+    }
+    return meta;
   } catch (error) {
     await rm(entry.dir, { recursive: true, force: true });
     throw error;
   }
+}
+
+async function contentHash(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function syncPath(path,mode='r') {
+  const handle=await open(path,mode);
+  try {await handle.sync();} finally {await handle.close();}
+}
+
+async function stageOutput(id,name) {
+  const parent=location('staging',id);
+  await mkdir(parent,{recursive:true,mode:0o700});
+  // Only this run's incomplete output can be reclaimed, and never while its writer is alive.
+  for (const child of await readdir(parent,{withFileTypes:true})) {
+    const owner=child.isDirectory() && /^(\d+)-[a-f0-9-]{36}$/i.exec(child.name);
+    if (!owner) continue;
+    try {process.kill(Number(owner[1]),0);}
+    catch(error){if(error.code==='ESRCH')await rm(join(parent,child.name),{recursive:true,force:true});}
+  }
+  const dir=join(parent,process.pid+'-'+randomUUID());
+  await mkdir(dir,{mode:0o700});
+  return {dir,file:join(dir,'payload'),meta:{id,name,kind:kindOf(name)}};
+}
+
+export async function recoverArtifact(id, name) {
+  const entry = await findArtifact(id);
+  if (!entry) return;
+  const {meta,file} = entry;
+  try {
+    if (meta.id===id && meta.name===name && meta.sha256 && (await stat(file)).size===meta.size &&
+        await contentHash(file)===meta.sha256) return meta;
+  } catch(error) {if (error.code!=='ENOENT') throw error;}
+  throw Object.assign(new InputError('저장한 결과 파일의 내용을 확인할 수 없습니다. 작업실 파일을 확인해 주세요.'),{code:'ENTRUSTED_REVIEW'});
+}
+
+// A completed background output has one stable slot per run. Publish the payload and its digest
+// together. A crash before publication leaves only a staging file, after publication retries reuse it.
+async function writeArtifact(name, stableId, write) {
+  if (stableId) {
+    const saved=await recoverArtifact(stableId,name);
+    if (saved) return saved;
+    if (!uuid.test(stableId)) throw new InputError('결과 파일 번호를 확인해 주세요.');
+  }
+  const entry=stableId?await stageOutput(stableId,name):await makeEntry('artifacts',name);
+  let published=false;
+  try {
+    await write(entry);
+    if (!stableId) return await finishEntry(entry);
+    entry.meta.sha256=await contentHash(entry.file);
+    await syncPath(entry.file,'r+');
+    const result=await finishEntry(entry,true);
+    if (process.platform!=='win32') await syncPath(entry.dir);
+    await mkdir(location('artifacts'),{recursive:true,mode:0o700});
+    try {
+      await rename(entry.dir,location('artifacts',stableId));
+      published=true;
+    } catch (error) {
+      const winner=await recoverArtifact(stableId,name);
+      if (winner) return winner;
+      throw error;
+    }
+    if (process.platform!=='win32') await syncPath(location('artifacts'));
+    return result;
+  } catch(error) {
+    if (!stableId) await rm(entry.dir,{recursive:true,force:true});
+    throw error;
+  } finally {
+    if (stableId && !published) await rm(entry.dir,{recursive:true,force:true});
+  }
+}
+
+export async function saveExportStream(name,body,limit,validateHeader,stableId) {
+  return writeArtifact(cleanName(name),stableId,async entry=>{
+    const output=await open(entry.file,'wx',0o600);
+    let bytes=0, header=Buffer.alloc(0);
+    try {
+      for await (const value of body) {
+        const chunk=Buffer.from(value);
+        bytes+=chunk.length;
+        if (bytes>limit) throw new InputError('Canva 결과 파일의 총 용량이 저장 한도를 넘습니다. 페이지를 나누어 주세요.');
+        if (header.length<16) header=Buffer.concat([header,chunk.subarray(0,16-header.length)]);
+        await output.writeFile(chunk);
+      }
+      validateHeader(header);
+    } finally {await output.close();}
+  });
 }
 
 // Commands and options are supplied by this module. Model output is passed as data only.
@@ -172,11 +273,25 @@ async function previewText(file, bytes) {
     return text.slice(0,maxPreview) + (text.length > maxPreview || bytesRead < bytes ? '\n[이후 내용은 생략됨]' : '');
   } finally { await handle.close(); }
 }
-export async function getInputs(ids) {
+async function verifiedInput(id) {
+  const invalid=()=>Object.assign(new InputError('저장한 첨부 자료의 내용을 확인할 수 없습니다. 원본 파일을 확인해 주세요.'),{code:'ENTRUSTED_REVIEW'});
+  try {
+    const entry=await findEntry(id,['uploads','artifacts']);
+    if (!entry || entry.meta.id!==id) throw invalid();
+    const file=await stat(entry.file);
+    if (!file.isFile() || file.size!==entry.meta.size || (entry.meta.sha256 && await contentHash(entry.file)!==entry.meta.sha256)) throw invalid();
+    return entry;
+  } catch (error) {
+    if (error.code==='ENOENT' || error instanceof SyntaxError) throw invalid();
+    throw error;
+  }
+}
+
+export async function getInputs(ids,{verify=false}={}) {
   if (!Array.isArray(ids) || ids.length > 8) throw new InputError('첨부 파일은 요청 하나에 8개까지 사용할 수 있습니다.');
   const result = [];
   for (const id of new Set(ids)) {
-    const entry = await findEntry(id, ['uploads','artifacts']);
+    const entry = verify ? await verifiedInput(id) : await findEntry(id, ['uploads','artifacts']);
     if (!entry) throw new InputError('첨부 파일을 찾을 수 없습니다. 다시 선택해 주세요.');
     const item = { ...entry.meta };
     if (item.kind === 'video') Object.assign(item, await probeVideo(entry));
@@ -257,45 +372,42 @@ async function writeVideo(entry, edit, inputs) {
     throw new InputError('완성 영상의 길이·화면·오디오가 요청과 일치하는지 확인할 수 없습니다.');
   }
 }
-export async function materializeWork({ files = [], videos = [], compositions = [], guideEvidence }, inputs = []) {
+export async function materializeWork({ files = [], videos = [], compositions = [], guideEvidence }, inputs = [], stableIds) {
   if (!Array.isArray(files) || !Array.isArray(videos) || !Array.isArray(compositions) || files.length + videos.length + 2 * compositions.length > 12) {
     throw new InputError('한 요청에서 만들 수 있는 결과 파일은 12개입니다.');
   }
-  const pending = [], artifacts = [];
+  const artifacts = [];
+  async function write(name, writer) {
+    const file=await writeArtifact(name,stableIds?.[artifacts.length],writer);
+    artifacts.push(file);
+  }
   try {
     for (const file of files) {
       const name = cleanName(file?.name);
       if (typeof file.content !== 'string' || Buffer.byteLength(file.content) > 512 * 1024) {
         throw new InputError('텍스트 결과 한 개의 크기가 너무 큽니다.');
       }
-      const entry = await makeEntry('artifacts', name);
-      pending.push(entry);
-      await writeDocument(entry, file.content);
+      await write(name,entry=>writeDocument(entry,file.content));
     }
     for (const edit of videos) {
       const name = cleanName(edit?.name);
       if (extname(name).toLowerCase() !== '.mp4') throw new InputError('편집 영상은 MP4로 저장해 주세요.');
-      const entry = await makeEntry('artifacts', name);
-      pending.push(entry);
-      await writeVideo(entry, edit, inputs);
+      await write(name,entry=>writeVideo(entry,edit,inputs));
     }
     for (const composition of compositions) {
       const name = cleanName(composition?.name);
       if (!/\.mp4$/i.test(name)) throw new InputError('새 영상은 MP4로 저장해 주세요.');
       const scene = parseVideoTsx(composition.tsx);
-      const movie = await makeEntry('artifacts',name);
-      pending.push(movie);
-      const code = await makeEntry('artifacts',name.replace(/\.mp4$/i,'.tsx'));
-      pending.push(code);
-      const images = scene.assets?.length && guideEvidence ? await getJooShowImages(guideEvidence,scene.assets) : {};
-      const timing = await renderTsxVideo({source:composition.tsx,outputPath:movie.file,images});
-      Object.assign(movie.meta,{width:timing.width,height:timing.height,duration:timing.duration});
-      await writeDocument(code,composition.tsx);
+      await write(name,async movie=>{
+        const images = scene.assets?.length && guideEvidence ? await getJooShowImages(guideEvidence,scene.assets) : {};
+        const timing = await renderTsxVideo({source:composition.tsx,outputPath:movie.file,images});
+        Object.assign(movie.meta,{width:timing.width,height:timing.height,duration:timing.duration});
+      });
+      await write(name.replace(/\.mp4$/i,'.tsx'),entry=>writeDocument(entry,composition.tsx));
     }
-    for (const entry of pending) artifacts.push(await finishEntry(entry));
     return artifacts;
   } catch (error) {
-    await Promise.all(pending.map(entry => rm(entry.dir, { recursive: true, force: true })));
+    if (!stableIds) await discardArtifacts(artifacts);
     throw error;
   }
 }
@@ -304,7 +416,7 @@ export async function discardArtifacts(artifacts) {
 }
 export async function sendArtifact(res, id, {preview=false,range,head=false}={}) {
   const entry = await findEntry(id,['artifacts']);
-  if (!entry || (preview && (entry.meta.kind !== 'video' || extname(entry.meta.name).toLowerCase() !== '.mp4'))) {
+  if (!entry || (preview && !['.mp4','.png','.jpg','.gif'].includes(extname(entry.meta.name).toLowerCase()))) {
     res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ error:'결과 파일을 찾을 수 없습니다.' }));
     return;
