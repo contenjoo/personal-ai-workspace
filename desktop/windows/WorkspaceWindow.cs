@@ -138,7 +138,19 @@ internal sealed class WorkspaceWindow : Form
             }
             if (report != null && IsLocal(core.Source))
             {
-                string result = await core.ExecuteScriptAsync("({title:document.title,origin:location.origin,chatInput:!!document.querySelector('form#task-form textarea#request')})");
+                string result = await core.ExecuteScriptAsync("""
+                    (() => {
+                        const body = workspaceMarkdown.render('- **일정** [캘린더](https://example.org/calendar)');
+                        const link = body.querySelector('li a');
+                        return {
+                            title: document.title,
+                            origin: location.origin,
+                            chatInput: !!document.querySelector('form#task-form textarea#request'),
+                            formattedAnswer: body.querySelector('li strong')?.textContent === '일정' &&
+                                link?.textContent === '캘린더' && link.href === 'https://example.org/calendar'
+                        };
+                    })()
+                    """);
                 if (lifetime.IsCancellationRequested) return;
                 try
                 {

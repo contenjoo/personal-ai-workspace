@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 from ctypes import wintypes
+from contextlib import closing
 from io import BytesIO
 import json
 import os
@@ -50,7 +51,7 @@ def check_ui(installed, scratch, version):
         if not report.exists():
             raise RuntimeError(f"WebView2 did not report a rendered window (process status {process.poll()})")
         result = json.loads(report.read_text(encoding="utf-8-sig"))
-        assert result["title"] and result["chatInput"] is True, result
+        assert result["title"] and result["chatInput"] is True and result["formattedAnswer"] is True, result
         origin = result["origin"].rstrip("/")
         assert urlparse(origin).hostname == "127.0.0.1"
         health = json.loads(get(origin, "/api/desktop/identity"))
@@ -65,7 +66,7 @@ def check_ui(installed, scratch, version):
                           headers={"Content-Type": "application/json", "Origin": origin})
         with urlopen(request, timeout=10) as response:
             assert json.load(response)["preferences"] == "Windows installer smoke"
-        print("WebView2 rendered the chat input and title. Requests, plugin downloads and preference storage passed.", flush=True)
+        print("WebView2 rendered the chat input, title, list, bold text and labeled link. Requests, plugin downloads and preference storage passed.", flush=True)
         close_window(process.pid)
         if process.wait(timeout=25) != 0:
             raise RuntimeError("The installed application did not exit cleanly")
@@ -100,7 +101,7 @@ def verify(setup, version):
         finally:
             subprocess.run([str(uninstaller), *switches], check=True, timeout=120)
         assert not (installed / "Workspace.exe").exists(), "Uninstall did not remove the program"
-        with sqlite3.connect((scratch / "data/tasks.sqlite").as_uri() + "?mode=ro", uri=True) as db:
+        with closing(sqlite3.connect((scratch / "data/tasks.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
             assert db.execute("SELECT text FROM preferences WHERE id=1").fetchone() == ("Windows installer smoke",)
         print("Clean shutdown and uninstall passed. The user's saved preference survived uninstall.")
 
