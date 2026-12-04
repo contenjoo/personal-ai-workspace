@@ -88,3 +88,109 @@
  .transfer-route {gap:4px;font-size:.8rem}
 }
 @media(prefers-reduced-motion:reduce){.work-pointer {transition:none}}
+
+/* Completed messages use semantic Markdown blocks. The user's composer stays plain text. */
+.workspace-markdown {
+  max-inline-size: 74ch;
+  min-inline-size: 0;
+  margin-block-start: .65rem;
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.72;
+  letter-spacing: -.012em;
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.workspace-markdown :where(p, h1, h2, h3, h4, h5, h6, ul, ol, pre, blockquote, table, hr) {
+  margin: 0;
+}
+.workspace-markdown > * + * { margin-block-start: .85em; }
+.workspace-markdown :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--ink);
+  line-height: 1.38;
+  font-weight: 700;
+  letter-spacing: -.035em;
+}
+.workspace-markdown h1 { font-size: 1.38em; }
+.workspace-markdown h2 { font-size: 1.19em; }
+.workspace-markdown h3 { font-size: 1.07em; }
+.workspace-markdown :is(h4, h5, h6) { font-size: 1em; }
+.workspace-markdown > * + :is(h1, h2, h3, h4, h5, h6) { margin-block-start: 1.42em; }
+.workspace-markdown :is(h1, h2, h3, h4, h5, h6) + * { margin-block-start: .4em; }
+.workspace-markdown strong { font-weight: 710; }
+.workspace-markdown a {
+  color: var(--accent-dark);
+  text-decoration: underline;
+  text-decoration-thickness: .075em;
+  text-underline-offset: .18em;
+}
+.workspace-markdown a:hover { color: var(--accent); }
+.workspace-markdown :is(ul, ol) { padding-inline-start: 1.55em; }
+.workspace-markdown li + li { margin-block-start: .32em; }
+.workspace-markdown li > :is(p, ul, ol) + * { margin-block-start: .35em; }
+.workspace-markdown li > :is(ul, ol) { margin-block-start: .32em; }
+.workspace-markdown li::marker { color: #674d6b; font-weight: 650; }
+.workspace-markdown blockquote {
+  padding: .28em 0 .28em .9em;
+  border-inline-start: 3px solid #bea9c1;
+  color: #574b59;
+}
+.workspace-markdown blockquote > * + * { margin-block-start: .5em; }
+.workspace-markdown code {
+  font: .88em/1.55 ui-monospace, SFMono-Regular, Consolas, monospace;
+  letter-spacing: normal;
+}
+.workspace-markdown :not(pre) > code {
+  padding: .12em .32em;
+  border-radius: .26em;
+  background: #eee7ee;
+  color: #583c5c;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.workspace-markdown pre {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  padding: .85rem 1rem;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: #f0ecec;
+  line-height: 1.55;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  tab-size: 2;
+}
+.workspace-markdown pre code { font-size: .88rem; }
+.markdown-table-scroll {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--white);
+}
+.workspace-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .92em;
+  line-height: 1.5;
+}
+.workspace-markdown :is(th, td) {
+  min-inline-size: 4.25em;
+  padding: .55em .8em;
+  text-align: start;
+  vertical-align: top;
+}
+.workspace-markdown .markdown-align-center { text-align: center; }
+.workspace-markdown .markdown-align-right { text-align: end; }
+.workspace-markdown th { background: #f2edf1; font-weight: 670; }
+.workspace-markdown tr + tr > td,
+.workspace-markdown thead + tbody > tr:first-child > td { border-block-start: 1px solid var(--edge); }
+.workspace-markdown hr { height: 1px; border: 0; background: var(--edge); }
+@media (max-width: 600px) {
+  .workspace-markdown { font-size: .98rem; }
+  .workspace-markdown :is(ul, ol) { padding-inline-start: 1.4em; }
+  .workspace-markdown :is(th, td) { padding: .5em .65em; }
+  .workspace-markdown pre { padding: .7rem .8rem; }
+}

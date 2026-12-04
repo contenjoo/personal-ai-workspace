@@ -16,7 +16,10 @@ ROOT = HERE.parent.parent
 NODE_VERSION = "22.23.5"
 # https://nodejs.org/dist/v22.23.5/SHASUMS256.txt
 NODE_SHA256 = "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3"
-WEBVIEW_BOOTSTRAPPER = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+# Immutable Microsoft CDN payload resolved from the official Evergreen bootstrapper link.
+WEBVIEW_BOOTSTRAPPER = ("https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/"
+                        "7f8d8b9e-ec50-49d5-8c71-dd24b007cb3e/MicrosoftEdgeWebview2Setup.exe")
+WEBVIEW_SHA256 = "10fd2720374297d03886c70bb3ef26dcdf985d55b30ef885da05233037fa0375"
 ASSET = "Workspace-Windows-x64-Setup.exe"
 
 
@@ -98,11 +101,8 @@ def build(output):
             "--no-audit", "--no-fund", cwd=workspace, env=env)
         bootstrap = temp / "MicrosoftEdgeWebview2Setup.exe"
         download(WEBVIEW_BOOTSTRAPPER, bootstrap)
-        # Evergreen has a stable URL but its signed payload is updated by Microsoft.
-        run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-            "$sig=Get-AuthenticodeSignature -LiteralPath $env:WORKSPACE_WEBVIEW_BOOTSTRAPPER; "
-            "if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {throw 'Invalid Microsoft WebView2 bootstrapper signature'}",
-            env=dict(os.environ, WORKSPACE_WEBVIEW_BOOTSTRAPPER=str(bootstrap)))
+        if hashlib.sha256(bootstrap.read_bytes()).hexdigest() != WEBVIEW_SHA256:
+            raise ValueError("The Microsoft WebView2 bootstrapper did not match its pinned checksum.")
         run(compiler, "/Qp", f"/DStage={stage}", f"/DBootstrap={bootstrap}", f"/DProductVersion={version}",
             f"/O{temp}", HERE / "installer.iss")
         shutil.move(str(temp / ASSET), output / ASSET)

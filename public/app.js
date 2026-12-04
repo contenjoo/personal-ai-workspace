@@ -943,7 +943,9 @@ function responseNode(task, responseIndex) {
     response.append(el("h2","응답을 받지 못했습니다"), el("p",task.error,"result-text"));
     return response;
   }
-  response.append(el("h2", task.title || "작업 결과"), el("p", task.body, "result-text"));
+  const title = el("h2");
+  title.append(workspaceMarkdown.render(task.title || "작업 결과",true));
+  response.append(title, workspaceMarkdown.render(task.body));
   for (const file of task.artifacts || []) {
     if (file.kind === "video" && /\.mp4$/i.test(file.name)) {
       response.append(mp4Artifact(file));

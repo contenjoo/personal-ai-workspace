@@ -42,7 +42,7 @@ Filename: "{app}\Workspace.exe"; Description: "{cm:LaunchProgram,{#AppTitle}}"; 
 const
   WebViewKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
 
-function HasWebView(Root: Integer): Boolean;
+function HasWebView(Root: HKEY): Boolean;
 var
   Version: string;
 begin

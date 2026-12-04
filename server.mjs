@@ -31,6 +31,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
   ['/work-view.css', ['work-view.css', 'text/css']],
+  ['/markdown.js', ['markdown.js', 'text/javascript']],
   ['/work-view.js', ['work-view.js', 'text/javascript']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/canva.js', ['canva.js', 'text/javascript']],
@@ -162,6 +163,10 @@ export function createServer({ providers = getProviders, usageReport = createUsa
           'Content-Type':'application/octet-stream', 'Content-Disposition':'attachment; filename="' + filename + '"',
         }).end(data);
         return;
+      }
+      if (method === 'GET' && path === '/markdown-it.js') {
+        const script = await readFile(new URL('./node_modules/markdown-it/dist/browser/markdown-it.umd.min.js', import.meta.url));
+        res.writeHead(200, {'Content-Type':'text/javascript; charset=utf-8'}).end(script); return;
       }
       if (method === 'GET' && assets.has(path)) {
         const [file, mime] = assets.get(path);

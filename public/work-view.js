@@ -26,7 +26,9 @@ function addEvidence(node,event) {
   }
   if (event.preview) {
     if (event.kind==="handoff") node.append(el("small","보낸 팀원의 작업 메모","activity-note-label"));
-    node.append(el("blockquote",event.preview,"activity-preview"));
+    const preview = el("blockquote",null,"activity-preview");
+    preview.append(workspaceMarkdown.render(event.preview));
+    node.append(preview);
   }
   const extraFiles=(event.files || []).filter(name=>name!==event.excerpt?.name);
   if (extraFiles.length) {
