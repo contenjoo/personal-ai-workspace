@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createServer } from '../server.mjs';
+
+test('한 대화에서 파일 첨부·생성·후속 수정·중복 요청 복구', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'work-http-test-'));
+  process.env.GYEOT_HOME = dir;
+  const prompts = [];
+  const server = createServer({providers:async()=>[], runWork:async ctx=>{
+    prompts.push(ctx);
+    if (ctx.request==='partial') return {title:'파일 생성',body:'생성',files:[{name:'완료.md',content:'내용'},{name:'누락.binary',content:'내용'}]};
+    assert.ok(ctx.inputs.some(f=>f.text?.includes('서울')));
+    return {title:'요약',body:'파일을 작성했습니다.',files:[{name:'요약.md',content:'# 서울 회의'}],videos:[]};
+  }});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));await rm(dir,{recursive:true,force:true});});
+  const origin = 'http://127.0.0.1:'+server.address().port;
+  const post=(body)=>fetch(origin+'/api/work',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const upload = from=>fetch(origin+'/api/uploads',{method:'POST',headers:{Origin:from,'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent('회의.txt')},body:'서울에서 회의했습니다.'});
+  assert.equal((await upload('https://example.net')).status,403);
+  const uploaded=await upload(origin);assert.equal(uploaded.status,201);const file=await uploaded.json();
+  const first={provider:'codex',request:'이 회의를 요약해 줘',attachmentIds:[file.id],clientRequestId:randomUUID()};
+  const responses=await Promise.all([post(first),post(first)]);
+  const [one,two]=await Promise.all(responses.map(r=>r.json()));
+  assert.equal(prompts.length,1);assert.ok(one.id);assert.equal(two.id,one.id);
+  assert.equal(one.inputs[0].name,'회의.txt');assert.equal(one.artifacts.length,1);
+  const download=await fetch(origin+'/api/artifacts/'+one.artifacts[0].id);
+  assert.equal(await download.text(),'# 서울 회의');assert.match(download.headers.get('content-disposition'),/attachment/);
+  assert.equal((await post({...first,request:'다른 내용'})).status,409);
+  assert.equal((await (await fetch(origin+'/api/work-status/'+first.clientRequestId)).json()).stage,'done');
+  const reply=await post({provider:'codex',request:'요약을 고쳐 줘',previousTaskId:one.id});assert.equal(reply.status,201);
+  const result=await reply.json();assert.equal(result.parentId,one.id);assert.equal(prompts[1].previous[0].title,'요약');
+  assert.ok(prompts[1].inputs.some(f=>f.id===one.artifacts[0].id));
+  assert.equal((await post({provider:'codex',request:'작업',previousTaskId:randomUUID()})).status,400);
+  const partial=await post({provider:'codex',request:'partial'});assert.equal(partial.status,201);
+  const part=await partial.json();assert.equal(part.artifacts.length,1);assert.equal(part.issues.length,1);assert.match(part.body,/누락.binary/);
+});

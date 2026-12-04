@@ -1,0 +1,21 @@
+node_modules/
+.env
+.env.*
+.DS_Store
+*.sqlite*
+.gyeot/
+
+google-desktop-client.json
+client_secret*.json
+
+.skill-staging-*/
+
+# Local skill installs, build output and signing material
+.agents/skills/
+skills-lock.json
+**/bin/
+**/obj/
+/artifacts/
+*.dmg
+*.pfx
+*.p12

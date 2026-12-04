@@ -1,0 +1,33 @@
+{
+  "name": "personal-agent-workspace",
+  "version": "0.12.0",
+  "private": true,
+  "description": "구독을 연결해 자신의 컴퓨터에서 쓰는 개인 AI 비서",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "mcp": "node mcp.mjs",
+    "mcp:drive": "node google-mcp-server.mjs drive",
+    "mcp:calendar": "node google-mcp-server.mjs calendar",
+    "skills": "skills",
+    "desktop:mac": "python3 desktop/build-mac.py"
+  },
+  "dependencies": {
+    "@babel/parser": "7.29.15",
+    "@modelcontextprotocol/client": "2.4.0",
+    "ipaddr.js": "2.2.0",
+    "playwright-core": "1.65.2",
+    "skills": "1.10.0",
+    "yaml": "2.9.1"
+  },
+  "overrides": {
+    "skills": {
+      "tar": "8.0.5"
+    }
+  }
+}

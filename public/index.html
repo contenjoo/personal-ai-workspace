@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>내 대화</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/work-view.css">
+  <script src="/work-view.js" defer></script>
+  <link rel="stylesheet" href="/surface.css">
+  <script src="/surface.js" defer></script>
+  <script src="/canva.js" defer></script>
+  <script src="/usage.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#request">입력창으로 건너뛰기</a>
+  <div class="shell">
+    <aside id="side-menu" aria-label="작업실 메뉴">
+      <div class="side-head">
+        <span class="workmark" aria-hidden="true"><i></i><i></i></span>
+        <span class="side-name">내 작업실</span>
+        <button type="button" id="menu-close" class="close" aria-label="메뉴 닫기">×</button>
+      </div>
+      <nav class="side-actions" aria-label="작업실 탐색">
+        <button type="button" id="new-chat" class="nav-btn"><span class="icon icon-plus" aria-hidden="true">＋</span>새 대화</button>
+        <button type="button" data-open="history" class="nav-btn"><span class="icon icon-history" aria-hidden="true"></span>대화 기록<span id="reminder-dot" hidden aria-label="확인할 알림 있음">●</span></button>
+        <button type="button" data-open="connectors" class="nav-btn" aria-haspopup="dialog" aria-controls="connectors"><span class="icon icon-connect" aria-hidden="true"></span>커넥트</button>
+        <button type="button" data-open="skills" class="nav-btn" aria-haspopup="dialog" aria-controls="skills"><span class="icon icon-skills" aria-hidden="true"></span>스킬</button>
+        <button type="button" data-open="usage" class="nav-btn" aria-haspopup="dialog" aria-controls="usage"><span class="icon icon-usage" aria-hidden="true"></span>AI 사용량</button>
+      </nav>
+      <section class="side-recent" aria-labelledby="recent-title">
+        <h2 id="recent-title">최근 대화</h2>
+        <div id="recent-tasks"><p class="recent-empty">대화를 불러오는 중…</p></div>
+      </section>
+      <div class="side-bottom">
+        <button type="button" data-open="settings" class="nav-btn"><span class="icon icon-sliders" aria-hidden="true"></span>설정</button>
+        <section class="connection-box" aria-labelledby="connection-title">
+          <div class="connection-heading"><h2 id="connection-title">사용할 AI</h2><button id="manage-providers" class="link-manage" type="button" data-open="connections">연결 관리</button></div>
+          <div class="provider-wrap">
+            <span class="provider-dot" aria-hidden="true"></span>
+            <label class="sr-only" for="provider">사용할 AI</label>
+            <select id="provider" disabled><option value="">연결 확인 중</option></select>
+            <button id="connect-provider" type="button" data-open="connections" hidden>AI 구독 연결하기</button>
+          </div>
+          <div id="chat-models" hidden>
+            <label class="auto-team"><input id="auto-team" type="checkbox" checked>자동 팀 구성</label>
+            <label class="model-role" for="primary-model">팀 조율 모델</label>
+            <select id="primary-model" class="model-select" disabled></select>
+            <div id="comparison-models"></div>
+            <button type="button" id="add-model" class="model-add">+ 팀원 모델 추가</button>
+          </div>
+        </section>
+      </div>
+    </aside>
+    <div class="main-surface">
+      <header class="workbar">
+        <button type="button" id="menu-toggle" aria-label="메뉴 열기" aria-haspopup="dialog" aria-controls="mobile-nav" aria-expanded="false"><span aria-hidden="true">☰</span></button>
+        <span class="workspace-location">작업실</span><span class="path-separator" aria-hidden="true">/</span><strong id="conversation-heading">새 대화</strong>
+      </header>
+  <main id="workspace">
+    <section id="intro" aria-labelledby="intro-title"><h1 id="intro-title">무엇을 맡길까요?</h1></section>
+    <section id="thread" hidden aria-label="현재 대화">
+      <div id="messages"></div>
+      <div id="pending" hidden></div>
+    </section>
+
+    <section id="surface-desk" aria-label="작업실 보기" hidden>
+      <div class="desk-tabs" role="tablist" aria-label="작업 화면과 결과물">
+        <button type="button" id="desk-tab-live" role="tab" aria-controls="desk-live" aria-selected="false" tabindex="-1">작업 화면</button>
+        <button type="button" id="desk-tab-result" role="tab" aria-controls="desk-result" aria-selected="true">결과 미리보기</button>
+      </div>
+      <div id="desk-live" role="tabpanel" aria-labelledby="desk-tab-live" hidden>
+        <div id="desk-connect-start"><p>커넥트에서 작업할 화면을 선택하세요.</p><button type="button" class="secondary" data-open="connectors">커넥트 열기</button></div>
+        <div id="desk-active" hidden>
+          <div class="desk-address"><span class="desk-indicator" aria-hidden="true"></span><strong id="desk-target"></strong><span id="desk-owner"></span></div>
+          <div id="desk-frame" tabindex="0" role="group" aria-label="작업 화면">
+            <div id="desk-pixels"></div>
+            <svg id="desk-marker" aria-hidden="true" preserveAspectRatio="none" hidden><g><circle r="11" fill="none" stroke="#6d3f73" stroke-width="3"/><circle r="3" fill="#fff" stroke="#6d3f73" stroke-width="2"/></g></svg>
+          </div>
+          <div class="desk-session-controls">
+            <button id="desk-owner-btn" type="button" class="secondary">내가 조작</button>
+            <button id="desk-mcp" type="button" class="quiet">MCP 설정 복사</button><button id="desk-stop" type="button" class="quiet">연결 종료</button>
+          </div>
+          <div id="desk-human" hidden>
+            <p class="hint" id="desk-human-hint"></p>
+            <form id="desk-web-input" autocomplete="off" hidden>
+              <label class="sr-only" for="desk-typing">브라우저에 입력할 일반 텍스트</label><input id="desk-typing" placeholder="선택한 입력칸에 텍스트 보내기" maxlength="2000"><button type="submit" class="secondary">입력</button>
+            </form>
+            <div id="desk-scroll" hidden><button type="button" class="quiet" data-desk-scroll="up">위로 스크롤</button><button type="button" class="quiet" data-desk-scroll="down">아래로 스크롤</button></div>
+          </div>
+        </div>
+        <p id="desk-live-note" class="feedback" role="status"></p>
+      </div>
+      <div id="desk-result" role="tabpanel" aria-labelledby="desk-tab-result">
+        <p id="desk-no-files">작업이 끝나면 결과 파일을 여기서 볼 수 있어요.</p>
+        <div id="desk-file" hidden>
+          <div class="desk-filebar"><label class="sr-only" for="desk-picker">미리볼 결과 파일</label><select id="desk-picker"></select><a id="desk-download" class="secondary" download>다운로드</a></div>
+          <div id="desk-file-body" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+
+    <div id="compose-area">
+      <form id="task-form" class="composer" autocomplete="off">
+        <div id="file-list" aria-label="첨부한 파일"></div>
+        <label class="sr-only" for="request">맡길 일</label>
+        <textarea id="request" rows="2" required maxlength="8000" placeholder="할 일을 한 줄로 적거나 파일을 첨부하세요."></textarea>
+        <div class="compose-tools">
+          <button type="button" id="attach" class="icon-btn" title="파일 첨부" aria-label="파일 첨부"><span class="paperclip" aria-hidden="true"></span></button>
+          <input type="file" id="files" multiple hidden>
+          <button type="submit" id="submit-task" class="send" disabled aria-label="요청 보내기" title="요청 보내기"><span class="arrow-up" aria-hidden="true"></span></button>
+        </div>
+      </form>
+      <p id="task-status" role="status" class="feedback"></p>
+      <div class="examples" aria-label="요청 예시">
+        <button type="button" data-example="document"><span class="example-icon doc-icon" aria-hidden="true"></span><span class="example-copy"><strong>문서 작성</strong><small>강의안을 워드 파일로</small></span></button>
+        <button type="button" data-example="video"><span class="example-icon video-icon" aria-hidden="true"></span><span class="example-copy"><strong>영상 만들기</strong><small>한 줄로 제목 애니메이션</small></span></button>
+        <button type="button" data-example="code"><span class="example-icon code-icon" aria-hidden="true">‹›</span><span class="example-copy"><strong>코딩</strong><small>웹에서 쓰는 타이머</small></span></button>
+      </div>
+    </div>
+  </main>
+    </div>
+  </div>
+  <dialog id="mobile-nav" aria-label="작업실 메뉴"></dialog>
+
+  <dialog id="history" aria-labelledby="history-title">
+    <div class="drawer-head"><h2 id="history-title">대화 기록</h2><button type="button" data-close class="close" aria-label="기록 닫기">×</button></div>
+    <div class="drawer-body">
+      <div id="reminder-summary" class="reminder-summary" hidden>
+        <p id="reminder-count" role="status"></p><div id="reminder-links" class="reminder-links"></div>
+        <p class="hint">브라우저 알림은 이 탭이 열려 있을 때 작동합니다.</p>
+        <button type="button" id="notification-permission" class="secondary" hidden>브라우저 알림 켜기</button>
+        <p id="notification-status" class="feedback" role="status"></p>
+      </div>
+      <div id="task-list"><p class="empty">기록을 불러오는 중입니다.</p></div>
+    </div>
+  </dialog>
+
+  <dialog id="connections" aria-labelledby="connections-title">
+    <div class="drawer-head"><h2 id="connections-title">AI 구독 연결</h2><button type="button" data-close class="close" aria-label="연결 관리 닫기">×</button></div>
+    <div class="drawer-body">
+      <div class="section-line"><button class="quiet" type="button" id="refresh">연결 새로고침</button></div>
+        <p class="feedback" id="connection-status" role="status"></p><div id="provider-list"></div>
+        <details class="native-config" id="native-config" hidden><summary>Claude·Google 앱에서 사용하기</summary>
+          <p class="hint">Claude Desktop 또는 Google Antigravity의 MCP 설정에 이 항목을 추가하면 해당 앱에서 만든 초안과 일정을 여기에 저장할 수 있습니다.</p>
+          <pre id="native-config-value" tabindex="0"></pre>
+          <button class="secondary" type="button" id="copy-native" hidden>설정 복사</button><p class="feedback" id="native-status" role="status"></p>
+        </details>
+    </div>
+  </dialog>
+  <dialog id="usage" aria-labelledby="usage-title">
+    <div class="drawer-head"><h2 id="usage-title">AI 사용량</h2><button type="button" data-close class="close" aria-label="AI 사용량 닫기">×</button></div>
+    <div class="drawer-body">
+      <div class="usage-toolbar"><span id="usage-checked"></span><button type="button" class="secondary" id="usage-refresh">새로고침</button></div>
+      <p class="feedback" id="usage-feedback" role="status"></p>
+      <div id="usage-content" aria-busy="false"></div>
+    </div>
+  </dialog>
+  <dialog id="connectors" aria-labelledby="connectors-title">
+    <div class="drawer-head"><h2 id="connectors-title">커넥트</h2><button type="button" data-close class="close" aria-label="커넥트 닫기">×</button></div>
+    <div class="drawer-body">
+      <section class="settings-block" aria-labelledby="surface-connector-title">
+        <h3 id="surface-connector-title">작업 화면 연결</h3>
+        <div class="service-list">
+          <article class="plugin-card" aria-labelledby="browser-connector-title">
+            <div class="service-row"><span class="service-icon desk-browser-icon" aria-hidden="true"></span><div><h4 id="browser-connector-title">작업실 브라우저</h4><small>전용 브라우저 창에서 웹페이지 열기·조작</small></div><span id="browser-connector-badge" class="badge">확인 중</span></div>
+            <form id="browser-connect-form" class="desk-connect-form" autocomplete="off"><label for="browser-start-url">시작할 웹 주소</label>
+              <input id="browser-start-url" type="url" placeholder="https://example.com" spellcheck="false" inputmode="url"><button type="submit" id="browser-connect" class="secondary">브라우저 열기</button></form>
+            <button type="button" class="quiet" data-desk-mcp="browser" hidden>MCP 설정 복사</button>
+            <p class="feedback" id="browser-connect-note" role="status"></p>
+          </article>
+          <article class="plugin-card" aria-labelledby="mac-connector-title">
+            <div class="service-row"><span class="service-icon desk-mac-icon" aria-hidden="true"></span><div><h4 id="mac-connector-title">Mac 조작</h4><small>선택한 앱 창을 보면서 클릭·입력</small></div><span id="mac-connector-badge" class="badge">확인 중</span></div>
+            <div class="connector-actions" id="mac-permissions" hidden><button class="secondary" type="button" data-mac-permission="screenRecording" hidden>화면 기록 권한 열기</button><button class="secondary" type="button" data-mac-permission="accessibility" hidden>손쉬운 사용 권한 열기</button></div>
+            <div class="connector-actions"><button id="mac-list" class="secondary" type="button">창 선택</button><button id="desk-connector-refresh" class="quiet" type="button">상태 다시 확인</button></div>
+            <form id="mac-connect-form" class="desk-connect-form" hidden><label for="mac-window">작업을 맡길 창</label><select id="mac-window" required></select><button class="secondary" type="submit">이 창 연결</button></form>
+            <button type="button" class="quiet" data-desk-mcp="mac" hidden>MCP 설정 복사</button>
+            <p class="feedback" id="mac-connect-note" role="status"></p>
+          </article>
+        </div>
+      </section>
+      <section class="settings-block" aria-labelledby="google-title">
+        <h3 id="google-title">MCP 플러그인</h3>
+        <p class="hint">사용할 플러그인을 연결하세요. 채팅으로 조회한 파일 이름·링크와 일정 정보는 선택한 AI가 사용합니다.</p>
+        <div class="service-list">
+          <article class="plugin-card" id="canva-card" data-plugin="canva" aria-labelledby="plugin-canva-title">
+            <div class="service-row">
+              <span class="service-icon canva-symbol" aria-hidden="true">C</span>
+              <div><h4 id="plugin-canva-title">Canva</h4><small>내 디자인 검색 · 디자인 링크 조회</small></div>
+              <span class="badge" id="canva-badge">확인 중</span>
+            </div>
+            <div class="connector-actions">
+              <button type="button" class="secondary" id="canva-claude" hidden>Claude의 Canva 연결 사용</button>
+              <button type="button" class="secondary" id="canva-start" hidden>Canva 계정으로 연결</button>
+              <button type="button" class="secondary" id="canva-check" hidden>연결 확인</button>
+              <button type="button" class="quiet" id="canva-disconnect" hidden>이 기기에서 연결 해제</button>
+              <button type="button" class="quiet" id="canva-retry" hidden>상태 다시 확인</button>
+            </div>
+            <a class="plugin-download" id="canva-consent" target="_blank" rel="noopener noreferrer" hidden>Canva 계정 연결 화면 열기</a>
+            <p class="feedback" id="canva-status" role="status"></p>
+            <button type="button" class="service-prompt" id="canva-example" data-creative-prompt="canva" hidden>Canva에서 최근 디자인을 찾아줘<span aria-hidden="true">↗</span></button>
+            <details class="connector-config" id="canva-setup" hidden>
+              <summary>작업실용 Canva 앱 설정</summary>
+              <p class="hint">Canva 개발자 포털에서 작업실용 앱의 Canva MCP를 켜고 아래 리디렉션 주소를 등록하세요. <a href="https://www.canva.com/developers/apps" target="_blank" rel="noopener noreferrer">개발자 포털 열기</a></p>
+              <form id="canva-config-form" autocomplete="off">
+                <label for="canva-redirect">리디렉션 주소</label>
+                <input id="canva-redirect" type="text" readonly spellcheck="false">
+                <button type="button" class="quiet" id="canva-copy-redirect">주소 복사</button>
+                <label for="canva-client-id">클라이언트 ID</label>
+                <input id="canva-client-id" type="text" required maxlength="250" autocomplete="off" autocapitalize="none" spellcheck="false">
+                <label for="canva-client-secret">클라이언트 시크릿</label>
+                <input id="canva-client-secret" type="password" required maxlength="500" autocomplete="off" spellcheck="false">
+                <button type="submit" class="secondary">이 기기에 앱 설정 저장</button>
+              </form>
+            </details>
+          </article>
+          <article class="plugin-card" data-plugin="drive" aria-labelledby="plugin-drive-title">
+            <div class="service-row">
+              <span class="service-icon drive-symbol" aria-hidden="true"></span>
+              <div><h4 id="plugin-drive-title">Google Drive</h4><small>파일 이름 검색 · 원본 링크 조회</small></div>
+              <span class="badge" id="google-drive-badge">확인 중</span>
+            </div>
+            <div class="connector-actions"><button class="secondary plugin-action" type="button" data-plugin-action="drive" hidden></button></div>
+            <button type="button" class="service-prompt" data-google-prompt="drive" hidden>드라이브에서 제안서 찾아줘<span aria-hidden="true">↗</span></button>
+            <details class="native-config plugin-config" id="plugin-drive-config" hidden>
+              <summary>다른 앱에 등록<span class="sr-only"> · Google Drive MCP</span></summary>
+              <p>사용할 도구 <code id="plugin-drive-tool"></code></p>
+              <a class="plugin-download" href="/plugins/google-drive.mcpb" download>설치 파일 받기 (.mcpb)</a>
+              <p>사용할 앱에서 <code>mcpServers</code>에 이 플러그인 항목을 추가하세요.</p>
+              <pre id="plugin-drive-json" tabindex="0" aria-label="Google Drive MCP 등록 설정"></pre>
+              <button type="button" class="secondary" data-plugin-copy="drive" aria-label="Google Drive MCP 설정 복사">설정 복사</button>
+              <p class="feedback" id="plugin-drive-copy-status" role="status"></p>
+            </details>
+          </article>
+          <article class="plugin-card" data-plugin="calendar" aria-labelledby="plugin-calendar-title">
+            <div class="service-row">
+              <span class="service-icon calendar-symbol" aria-hidden="true"></span>
+              <div><h4 id="plugin-calendar-title">Google Calendar</h4><small>기본 캘린더의 일정과 시간 조회</small></div>
+              <span class="badge" id="google-calendar-badge">확인 중</span>
+            </div>
+            <div class="connector-actions"><button class="secondary plugin-action" type="button" data-plugin-action="calendar" hidden></button></div>
+            <button type="button" class="service-prompt" data-google-prompt="calendar" hidden>이번 주 내 캘린더 일정 알려줘<span aria-hidden="true">↗</span></button>
+            <details class="native-config plugin-config" id="plugin-calendar-config" hidden>
+              <summary>다른 앱에 등록<span class="sr-only"> · Google Calendar MCP</span></summary>
+              <p>사용할 도구 <code id="plugin-calendar-tool"></code></p>
+              <a class="plugin-download" href="/plugins/google-calendar.mcpb" download>설치 파일 받기 (.mcpb)</a>
+              <p>사용할 앱에서 <code>mcpServers</code>에 이 플러그인 항목을 추가하세요.</p>
+              <pre id="plugin-calendar-json" tabindex="0" aria-label="Google Calendar MCP 등록 설정"></pre>
+              <button type="button" class="secondary" data-plugin-copy="calendar" aria-label="Google Calendar MCP 설정 복사">설정 복사</button>
+              <p class="feedback" id="plugin-calendar-copy-status" role="status"></p>
+            </details>
+          </article>
+          <article class="plugin-card" data-plugin="jooshow" aria-labelledby="plugin-jooshow-title">
+            <div class="service-row">
+              <span class="service-icon guide-symbol" aria-hidden="true">J</span>
+              <div><h4 id="plugin-jooshow-title">joo.show</h4><small>공개 가이드 검색 · 단계별 설명 조회</small></div>
+              <span class="badge" id="jooshow-badge">공개</span>
+            </div>
+            <div class="connector-actions"><button class="secondary" type="button" id="jooshow-check">연결 확인</button></div>
+            <p class="feedback" id="jooshow-feedback" role="status"></p>
+            <button type="button" class="service-prompt" data-creative-prompt="jooshow">joo.show에서 Canva 가이드 찾아줘<span aria-hidden="true">↗</span></button>
+            <details class="native-config plugin-config" id="plugin-jooshow-config" hidden>
+              <summary>다른 앱에 등록<span class="sr-only"> · joo.show MCP</span></summary>
+              <pre id="plugin-jooshow-json" tabindex="0" aria-label="joo.show MCP 등록 설정"></pre>
+              <button type="button" class="secondary" data-plugin-copy="jooshow">설정 복사</button>
+              <p class="feedback" id="plugin-jooshow-copy-status" role="status"></p>
+            </details>
+          </article>
+          <article class="plugin-card" data-plugin="easycut" aria-labelledby="plugin-easycut-title">
+            <div class="service-row">
+              <span class="service-icon cut-symbol" aria-hidden="true">✂</span>
+              <div><h4 id="plugin-easycut-title">EasyCut</h4><small>타임라인 상태 조회 · 완성 MP4 가져오기</small></div>
+              <span class="badge" id="easycut-badge">확인 중</span>
+            </div>
+            <p class="hint" id="easycut-description"></p>
+            <button type="button" class="service-prompt" data-creative-prompt="easycut" hidden>EasyCut 타임라인 상태 알려줘<span aria-hidden="true">↗</span></button>
+            <button type="button" class="quiet" id="creative-refresh">설치 상태 다시 확인</button>
+            <details class="native-config plugin-config" id="plugin-easycut-config" hidden>
+              <summary>다른 앱에 등록<span class="sr-only"> · EasyCut MCP</span></summary>
+              <pre id="plugin-easycut-json" tabindex="0" aria-label="EasyCut MCP 등록 설정"></pre>
+              <button type="button" class="secondary" data-plugin-copy="easycut">설정 복사</button>
+              <p class="feedback" id="plugin-easycut-copy-status" role="status"></p>
+            </details>
+          </article>
+        </div>
+        <p class="feedback" id="google-status" role="status"></p>
+        <div id="google-browser-fallback" hidden>
+          <p class="hint">일반 브라우저에서 Google 로그인을 계속하세요.</p>
+          <div class="connector-actions">
+            <a id="google-login-link" class="plugin-download" target="_blank" rel="noopener noreferrer">Google 계정 선택 열기</a>
+            <button class="quiet" type="button" id="google-copy-login">로그인 링크 복사</button>
+          </div>
+          <input type="text" readonly id="google-manual-link" aria-label="다른 브라우저에서 열 Google 로그인 주소" hidden>
+        </div>
+        <button class="secondary" type="button" id="google-retry" hidden>상태 다시 확인</button>
+        <button class="quiet" type="button" id="google-open-admin" hidden>관리자 설정 열기</button>
+      </section>
+    </div>
+  </dialog>
+  <dialog id="skills" aria-labelledby="skills-title">
+    <div class="drawer-head"><h2 id="skills-title">스킬</h2><button type="button" data-close class="close" aria-label="스킬 닫기">×</button></div>
+    <div class="drawer-body">
+      <section class="settings-block" aria-labelledby="skills-list-title">
+        <h3 id="skills-list-title">설치된 스킬</h3>
+        <p class="hint">채팅에 할 일을 적으면 여기서 스킬을 고릅니다. 새 스킬이 필요하면 Vercel Skills에서 찾아 설치합니다.</p>
+        <p id="skills-status" class="feedback" role="status"></p>
+        <button id="skills-retry" type="button" class="secondary" hidden>목록 다시 불러오기</button>
+        <ul id="skills-list" aria-labelledby="skills-list-title"></ul>
+      </section>
+      <details class="native-config skill-install">
+        <summary>스킬 추가</summary>
+        <p class="hint">공개 GitHub 저장소와 스킬 이름을 입력하세요. <a href="https://skills.sh/" target="_blank" rel="noopener noreferrer">스킬 찾아보기 ↗</a></p>
+        <form id="skill-install-form" autocomplete="off">
+          <label for="skill-repository">GitHub 저장소</label>
+          <input id="skill-repository" name="repository" required type="text" maxlength="140" placeholder="vercel-labs/agent-skills" autocapitalize="none" spellcheck="false">
+          <label for="skill-name">스킬 이름</label>
+          <input id="skill-name" name="skill" required type="text" maxlength="64" placeholder="web-design-guidelines" autocapitalize="none" spellcheck="false">
+          <button type="submit" class="secondary">작업실에 설치</button>
+        </form>
+        <p id="skill-install-status" class="feedback" role="status"></p>
+      </details>
+    </div>
+  </dialog>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="drawer-head"><h2 id="settings-title">설정</h2><button type="button" data-close class="close" aria-label="설정 닫기">×</button></div>
+    <div class="drawer-body">
+      <section class="settings-block" aria-labelledby="memory-title"><h3 id="memory-title">기억할 선호</h3>
+        <p class="hint" id="memory-hint">저장한 선호는 요청할 때 선택한 AI에 함께 전달됩니다.</p>
+        <form id="memory-form"><label class="sr-only" for="preferences">기억할 선호</label>
+          <textarea id="preferences" rows="3" maxlength="3000" aria-describedby="memory-hint" placeholder="예: 답변은 짧게, 일정은 서울 시간으로" disabled></textarea>
+          <div class="memory-foot"><p class="feedback" id="memory-status" role="status"></p><button type="submit" id="save-memory" class="secondary" disabled>저장</button></div>
+        </form>
+      </section>
+      <section class="settings-block">
+        <details class="connector-config" id="desktop-tool-setup">
+          <summary>문서·영상 도구</summary>
+          <ul id="desktop-tools-list" class="setup-steps"></ul>
+          <button type="button" id="desktop-tools-refresh" class="secondary">다시 확인</button>
+          <p id="desktop-tools-status" class="feedback" role="status"></p>
+        </details>
+      </section>
+      <section class="settings-block">
+        <details class="connector-config" id="google-setup">
+          <summary>Google 연결 관리자 설정</summary>
+          <p class="hint" id="google-admin-state" role="status"></p>
+          <div id="google-admin-edit" hidden>
+          <ol class="setup-steps">
+            <li>Google Cloud 프로젝트에서 사용할 플러그인에 맞는 Google Drive API 또는 Google Calendar API를 사용 설정하세요. <a href="https://console.cloud.google.com/apis/library" target="_blank" rel="noopener noreferrer">API 라이브러리</a></li>
+            <li>Google 인증 플랫폼에서 동의 화면을 설정하세요. 외부 테스트 앱은 사용할 계정을 테스트 사용자로 추가하세요.</li>
+            <li>클라이언트 유형을 ‘데스크톱 앱’으로 선택하고 발급된 값을 입력하세요. <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer">클라이언트 관리</a></li>
+          </ol>
+          <form id="google-config-form" autocomplete="off">
+            <label for="google-json">데스크톱 앱 JSON 파일 불러오기</label>
+            <input id="google-json" type="file" accept=".json,application/json" aria-describedby="google-json-hint">
+            <p id="google-json-hint">파일을 고르거나 아래에 직접 입력하세요.</p>
+            <label for="google-client-id">클라이언트 ID</label>
+            <input id="google-client-id" type="text" required maxlength="250" autocapitalize="none" spellcheck="false">
+            <label for="google-client-secret">클라이언트 보안 비밀번호</label>
+            <input id="google-client-secret" type="password" required maxlength="500" autocomplete="off" spellcheck="false">
+            <button type="submit" class="secondary">이 기기에 설정 저장</button>
+          </form>
+          </div>
+          <p class="feedback" id="google-admin-status" role="status"></p>
+          <button class="quiet" type="button" id="google-admin-retry" hidden>상태 다시 확인</button>
+        </details>
+      </section>
+    </div>
+  </dialog>
+</body>
+</html>

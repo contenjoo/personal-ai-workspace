@@ -1,0 +1,165 @@
+"use strict";
+
+function createCanvaPanel({api, feedback, saveDraft, locked}) {
+  const id = name => document.getElementById("canva-" + name);
+  const panel = document.getElementById("connectors");
+  const endpoint = "/api/connectors/canva";
+  const start = id("start"), bridge = id("claude"), check = id("check"), disconnect = id("disconnect");
+  const retry = id("retry"), setup = id("setup"), form = id("config-form"), consent = id("consent");
+  let state = null, busy = false, pendingUntil = 0, pollTimer;
+
+  function say(text, error = false) { feedback("canva-status", text, error); }
+  function clearPending() {
+    clearTimeout(pollTimer);
+    pendingUntil = 0;
+    consent.hidden = true;
+    consent.removeAttribute("href");
+  }
+  function updateControls() {
+    for (const control of [start, bridge, check, disconnect, retry, id("example"), ...form.elements]) {
+      control.disabled = busy || locked();
+    }
+    start.disabled ||= Boolean(pendingUntil);
+  }
+  function render(next) {
+    state = next;
+    const connected = next?.connected === true;
+    if (connected) clearPending();
+    const badge = id("badge");
+    badge.textContent = !next ? "확인 필요" : connected ? (next.mode === "claude" ? "Claude로 연결됨" : "연결됨") :
+      pendingUntil ? "승인 대기" : next.configured || next.bridgeAvailable ? "미연결" : "앱 설정 필요";
+    badge.classList.toggle("connected", connected);
+    bridge.hidden = !next?.bridgeAvailable || connected || Boolean(pendingUntil);
+    start.hidden = !next || connected || (next.bridgeAvailable && !next.configured);
+    start.textContent = next && !next.configured ? "작업실용 앱 설정" : "Canva 계정으로 연결";
+    check.hidden = disconnect.hidden = id("example").hidden = !connected;
+    retry.hidden = Boolean(next) && !pendingUntil;
+    setup.hidden = !next || connected || next.managed === true || next.source === "env";
+    if (setup.hidden) setup.open = false;
+    id("redirect").value = next?.redirectUri || "";
+    updateControls();
+  }
+  async function read() {
+    const next = await api(endpoint);
+    if (typeof next?.connected !== "boolean" || typeof next?.configured !== "boolean") {
+      throw new Error("Canva 연결 상태를 읽지 못했습니다.");
+    }
+    render(next);
+    return next;
+  }
+  async function operation(action) {
+    if (busy) return;
+    busy = true;
+    updateControls();
+    try { await action(); }
+    catch (error) { say(error.message, true); }
+    finally { busy = false; updateControls(); }
+  }
+  async function open() {
+    const url = new URL(location.href);
+    const outcome = url.searchParams.get("canva");
+    const showCard = Boolean(outcome) || url.searchParams.get("connector") === "canva";
+    if (outcome) {
+      url.searchParams.delete("canva");
+      url.searchParams.delete("reason");
+      history.replaceState(history.state, "", url);
+    }
+    await operation(async () => {
+      try { await read(); } catch (error) { render(null); throw error; }
+      if (outcome === "connected" && state.connected) say("Canva 계정을 연결했습니다.");
+      else if (outcome === "cancelled") say("Canva 계정 연결을 취소했습니다.");
+      else if (outcome) say("Canva 연결을 마치지 못했습니다. 계정 연결을 다시 열어 주세요.", true);
+      else say("");
+      if (showCard && panel.open) id("card").scrollIntoView({block:"start"});
+    });
+  }
+  async function checkPending() {
+    clearTimeout(pollTimer);
+    if (!pendingUntil || !panel.open) return;
+    if (Date.now() >= pendingUntil) {
+      clearPending();
+      render(state);
+      say("승인 시간이 지났습니다. Canva 계정 연결을 다시 열어 주세요.");
+      return;
+    }
+    if (!document.hidden && !busy) {
+      await operation(async () => {
+        if ((await read()).connected) say("Canva 계정을 연결했습니다.");
+      });
+    }
+    if (pendingUntil && panel.open) pollTimer = setTimeout(checkPending, 3500);
+  }
+  bridge.addEventListener("click", () => void operation(async () => {
+    await api(endpoint + "/use-claude", "POST", {});
+    await read();
+    if (!state.connected) throw new Error("Claude의 Canva 인증 상태를 다시 확인해 주세요.");
+    say("Claude에서 승인한 Canva 계정을 작업실에 연결했습니다.");
+  }));
+  start.addEventListener("click", () => {
+    if (!state || locked() || busy) return;
+    if (!state.configured) {
+      setup.open = true;
+      setup.querySelector("summary").focus();
+      return;
+    }
+    void operation(async () => {
+      saveDraft();
+      const result = await api(endpoint + "/start", "POST", {systemBrowser:true});
+      const target = new URL(result.url);
+      if (!["https://www.canva.com","https://canva.com"].includes(target.origin) || target.username || target.password || target.hash) {
+        throw new Error("공식 Canva 계정 연결 주소를 확인하지 못했습니다.");
+      }
+      if (!panel.open) return;
+      pendingUntil = Date.now() + 10 * 60_000;
+      consent.href = target.href;
+      consent.hidden = result.opened === true;
+      render(state);
+      say(result.opened ? "기본 브라우저에서 Canva 계정을 선택하고 접근을 허용하세요." : "Canva 계정 연결 화면을 열고 접근을 허용하세요.");
+      pollTimer = setTimeout(checkPending, 1500);
+    });
+  });
+  retry.addEventListener("click", () => pendingUntil ? void checkPending() : void open());
+  check.addEventListener("click", () => void operation(async () => {
+    const result = await api(endpoint + "/check", "POST", {});
+    const count = result.toolsCount;
+    if (!Number.isInteger(count) || count < 1) throw new Error("Canva에서 사용 가능한 도구를 확인하지 못했습니다.");
+    say("Canva MCP에 연결했습니다. 사용 가능한 도구 " + count + "개를 확인했습니다.");
+  }));
+  disconnect.addEventListener("click", () => void operation(async () => {
+    await api(endpoint + "/disconnect", "POST", {});
+    clearPending();
+    await read();
+    say("이 작업실에서 Canva 연결을 해제했습니다.");
+  }));
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (busy || locked() || setup.hidden || !setup.open) return;
+    void operation(async () => {
+      try {
+        await api(endpoint + "/configure", "POST", {
+          clientId:id("client-id").value.trim(), clientSecret:id("client-secret").value.trim(),
+        });
+      } finally { id("client-secret").value = ""; }
+      id("client-id").value = "";
+      setup.open = false;
+      await read();
+      say("앱 설정을 저장했습니다. Canva 계정으로 연결하세요.");
+      if (panel.open) start.focus();
+    });
+  });
+  id("copy-redirect").addEventListener("click", async () => {
+    const input = id("redirect");
+    if (!input.value) return;
+    try { await navigator.clipboard.writeText(input.value); say("리디렉션 주소를 복사했습니다."); }
+    catch { input.focus(); input.select(); say("선택한 주소를 복사해 Canva 개발자 포털에 등록하세요."); }
+  });
+  window.addEventListener("focus", checkPending);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) void checkPending(); });
+  panel.addEventListener("close", () => {
+    if (panel.open) return;
+    clearPending();
+    setup.open = false;
+    form.reset();
+  });
+  return {open, updateControls};
+}
